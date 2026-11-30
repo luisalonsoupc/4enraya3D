@@ -1,11 +1,12 @@
 class Game3D {
     constructor() {
-        this.socket = io(window.location.href, {
+        this.socket = io({
             reconnection: true,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
             reconnectionAttempts: 10,
-            transports: ['websocket', 'polling']
+            transports: ['websocket', 'polling'],
+            secure: window.location.protocol === 'https:'
         });
         this.gameId = null;
         this.playerColor = null;
@@ -293,6 +294,21 @@ class Game3D {
     }
     
     setupSocketListeners() {
+        this.socket.on('connect', () => {
+            console.log('Socket.IO connected successfully');
+            document.getElementById('status').textContent = 'Connected. Create or join a game.';
+        });
+
+        this.socket.on('connect_error', (error) => {
+            console.error('Socket.IO connection error:', error);
+            document.getElementById('status').textContent = 'Connection error. Reconnecting...';
+        });
+
+        this.socket.on('disconnect', (reason) => {
+            console.log('Socket.IO disconnected:', reason);
+            document.getElementById('status').textContent = 'Disconnected. Reconnecting...';
+        });
+        
         this.socket.on('connected', (data) => {
             console.log('Connected:', data);
             document.getElementById('status').textContent = 'Connected. Create or join a game.';
