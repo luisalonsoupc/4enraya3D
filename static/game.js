@@ -27,12 +27,17 @@ class Game3D {
         this.rotationX = 0;
         this.rotationY = 0;
         
+        console.log('Game3D constructor: calling init()');
         this.init();
+        console.log('Game3D constructor: calling setupSocketListeners()');
         this.setupSocketListeners();
+        console.log('Game3D constructor: calling setupUIListeners()');
         this.setupUIListeners();
+        console.log('Game3D constructor: initialization complete');
     }
     
     init() {
+        console.log('init(): Setting up Three.js and board');
         this.setupThreeJS();
         this.createBoard();
         this.animate();
@@ -393,31 +398,59 @@ class Game3D {
     }
     
     setupUIListeners() {
-        document.getElementById('create-game-btn').addEventListener('click', () => {
-            this.socket.emit('create_game');
-        });
+        console.log('Setting up UI listeners...');
         
-        document.getElementById('join-game-btn').addEventListener('click', () => {
-            document.getElementById('join-modal').classList.add('active');
-        });
+        const createGameBtn = document.getElementById('create-game-btn');
+        console.log('Create Game button found:', !!createGameBtn);
         
-        document.getElementById('submit-join-btn').addEventListener('click', () => {
-            const gameId = document.getElementById('join-game-id').value;
-            if (gameId.trim()) {
-                this.socket.emit('join_game', { game_id: gameId });
-            }
-        });
+        if (createGameBtn) {
+            createGameBtn.addEventListener('click', () => {
+                console.log('Create Game button clicked!');
+                console.log('Socket connected:', this.socket.connected);
+                console.log('Emitting create_game...');
+                this.socket.emit('create_game');
+            });
+        } else {
+            console.error('Create Game button not found!');
+        }
         
-        document.getElementById('close-create-modal-btn').addEventListener('click', () => {
-            document.getElementById('create-modal').classList.remove('active');
-        });
+        const joinGameBtn = document.getElementById('join-game-btn');
+        if (joinGameBtn) {
+            joinGameBtn.addEventListener('click', () => {
+                console.log('Join Game button clicked!');
+                document.getElementById('join-modal').classList.add('active');
+            });
+        }
         
-        document.getElementById('close-join-modal-btn').addEventListener('click', () => {
-            document.getElementById('join-modal').classList.remove('active');
-        });
+        const submitJoinBtn = document.getElementById('submit-join-btn');
+        if (submitJoinBtn) {
+            submitJoinBtn.addEventListener('click', () => {
+                const gameId = document.getElementById('join-game-id').value;
+                console.log('Join submitted with game ID:', gameId);
+                if (gameId.trim()) {
+                    this.socket.emit('join_game', { game_id: gameId });
+                }
+            });
+        }
         
-        document.getElementById('copy-game-id-btn').addEventListener('click', () => {
-            const gameId = document.getElementById('game-id-display').value;
+        const closeCreateModalBtn = document.getElementById('close-create-modal-btn');
+        if (closeCreateModalBtn) {
+            closeCreateModalBtn.addEventListener('click', () => {
+                document.getElementById('create-modal').classList.remove('active');
+            });
+        }
+        
+        const closeJoinModalBtn = document.getElementById('close-join-modal-btn');
+        if (closeJoinModalBtn) {
+            closeJoinModalBtn.addEventListener('click', () => {
+                document.getElementById('join-modal').classList.remove('active');
+            });
+        }
+        
+        const copyGameIdBtn = document.getElementById('copy-game-id-btn');
+        if (copyGameIdBtn) {
+            copyGameIdBtn.addEventListener('click', () => {
+                const gameId = document.getElementById('game-id-display').value;
             navigator.clipboard.writeText(gameId).then(() => {
                 alert('Game ID copied to clipboard!');
             });
