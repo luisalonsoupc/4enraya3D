@@ -12,9 +12,10 @@ socketio = SocketIO(app,
     cors_allowed_origins="*",
     ping_timeout=60,
     ping_interval=10,
-    transports=['websocket', 'polling'],
+    transports=['polling', 'websocket'],
     logger=False,
-    engineio_logger=False
+    engineio_logger=False,
+    manage_session=False
 )
 
 games = {}
