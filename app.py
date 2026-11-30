@@ -62,9 +62,12 @@ def handle_disconnect():
 
 
 @socketio.on('create_game')
-def handle_create_game(data):
+def handle_create_game(data=None):
     sid = request.sid
+    print(f"[DEBUG] create_game handler called, sid={sid}, data={data}")
+    
     if sid not in players:
+        print(f"[DEBUG] sid not in players, returning")
         return
     
     game_id = str(uuid.uuid4())[:12]
@@ -76,6 +79,7 @@ def handle_create_game(data):
     player.color = 'red'
     
     join_room(game_id)
+    print(f"[DEBUG] About to emit game_created for game_id={game_id}")
     emit('game_created', {'game_id': game_id, 'color': 'red', 'status': 'waiting'})
     print(f"Game created: {game_id}")
 

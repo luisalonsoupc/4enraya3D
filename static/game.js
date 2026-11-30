@@ -330,15 +330,34 @@ class Game3D {
         });
         
         this.socket.on('game_created', (data) => {
+            console.log('🎮 Received game_created event:', data);
             this.gameId = data.game_id;
             this.playerColor = data.color;
-            console.log('Game created:', data);
             
-            document.getElementById('game-id-display').value = data.game_id;
-            document.getElementById('create-modal').classList.add('active');
-            document.getElementById('status').textContent = 'Waiting for opponent...';
+            const gameIdInput = document.getElementById('game-id-display');
+            const createModal = document.getElementById('create-modal');
+            
+            if (gameIdInput) {
+                gameIdInput.value = data.game_id;
+                console.log('✅ Set game ID to:', data.game_id);
+            } else {
+                console.error('❌ game-id-display element not found!');
+            }
+            
+            if (createModal) {
+                createModal.classList.add('active');
+                console.log('✅ Opened create modal');
+            } else {
+                console.error('❌ create-modal element not found!');
+            }
+            
+            const statusEl = document.getElementById('status');
+            if (statusEl) {
+                statusEl.textContent = 'Waiting for opponent...';
+            }
             
             this.updatePlayerInfo();
+            console.log('Game created event fully processed');
         });
         
         this.socket.on('game_joined', (data) => {
