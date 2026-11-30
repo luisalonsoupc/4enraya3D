@@ -4,9 +4,12 @@ class Game3D {
             reconnection: true,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
-            reconnectionAttempts: 10,
-            transports: ['websocket', 'polling'],
-            secure: window.location.protocol === 'https:'
+            reconnectionAttempts: Infinity,
+            transports: ['polling', 'websocket'],
+            secure: window.location.protocol === 'https:',
+            rejectUnauthorized: false,
+            forceNew: false,
+            multiplex: false
         });
         this.gameId = null;
         this.playerColor = null;
@@ -300,18 +303,25 @@ class Game3D {
     
     setupSocketListeners() {
         this.socket.on('connect', () => {
-            console.log('Socket.IO connected successfully');
+            console.log('✅ Socket.IO connected successfully');
+            console.log('Transport:', this.socket.io.engine.transport.name);
             document.getElementById('status').textContent = 'Connected. Create or join a game.';
         });
 
         this.socket.on('connect_error', (error) => {
-            console.error('Socket.IO connection error:', error);
-            document.getElementById('status').textContent = 'Connection error. Reconnecting...';
+            console.error('❌ Socket.IO connection error:', error);
+            document.getElementById('status').textContent = 'Connection error. Attempting to reconnect...';
         });
 
         this.socket.on('disconnect', (reason) => {
-            console.log('Socket.IO disconnected:', reason);
-            document.getElementById('status').textContent = 'Disconnected. Reconnecting...';
+            console.log('⚠️ Socket.IO disconnected. Reason:', reason);
+            if (reason === 'io server disconnect') {
+                document.getElementById('status').textContent = 'Server disconnected. Reconnecting...';
+            }
+        });
+
+        this.socket.on('error', (error) => {
+            console.error('❌ Socket.IO error:', error);
         });
         
         this.socket.on('connected', (data) => {
