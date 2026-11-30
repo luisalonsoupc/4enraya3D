@@ -368,5 +368,13 @@
     <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="/static/game.js"></script>
+    <script>
+        // Initialize the game when DOM is ready
+        document.addEventListener('DOMContentLoaded', () => {
+            console.log('DOM loaded, initializing game...');
+            window.game = new Game3D();
+            console.log('Game initialized');
+        });
+    </script>
 </body>
 </html>
