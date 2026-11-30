@@ -10,11 +10,10 @@ app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-secret-key')
 CORS(app)
 socketio = SocketIO(app, 
     cors_allowed_origins="*",
-    async_mode='threading',
+    async_mode='eventlet',
     ping_timeout=120,
     ping_interval=25,
-    transports=['websocket', 'polling'],
-    upgrade=False
+    transports=['websocket', 'polling']
 )
 
 games = {}
