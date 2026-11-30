@@ -1,40 +1,53 @@
 import unittest
-from unittest.mock import patch
 
-from app import app, games, players, socketio
+from game_logic import GameState
+from game_service import GameService, Player
 
 
 class GameFlowTest(unittest.TestCase):
     def setUp(self):
-        games.clear()
-        players.clear()
-        self.creator = socketio.test_client(app)
-        self.joiner = socketio.test_client(app)
+        self.service = GameService()
+        self.notifications = []
+        self.red = Player("red", lambda: self.notifications.append("red"))
+        self.black = Player("black", lambda: self.notifications.append("black"))
+        self.service.create(self.red)
+        self.game_id = self.red.game_id
+        self.service.join(self.black, self.game_id)
 
-    def tearDown(self):
-        self.creator.disconnect()
-        self.joiner.disconnect()
-        games.clear()
-        players.clear()
+    def test_create_join_move_win_and_replay(self):
+        room = self.service.rooms[self.game_id]
+        self.assertEqual(room.game.players, {"red": "red", "black": "black"})
+        with self.assertRaises(ValueError):
+            self.service.move(self.black, 0)
+        for _ in range(3):
+            self.service.move(self.red, 0)
+            self.service.move(self.black, 1)
+        self.service.move(self.red, 0)
+        self.assertEqual(room.winner, "red")
+        self.assertEqual(room.game.state, GameState.FINISHED)
+        with self.assertRaises(ValueError):
+            self.service.move(self.black, 1)
+        self.service.reset(self.black)
+        self.assertEqual(room.game.board, [[] for _ in range(16)])
+        self.assertEqual(room.game.get_current_player(), "red")
+        self.assertEqual(room.game.state, GameState.PLAYING)
+        self.assertIn("red", self.notifications)
+        self.assertIn("black", self.notifications)
 
-    def test_create_join_and_first_move(self):
-        self.creator.emit('create_game')
-        game_id, game = next(iter(games.items()))
-        self.assertIn('red', game.players)
+    def test_invalid_join_preserves_existing_game(self):
+        with self.assertRaises(ValueError):
+            self.service.join(self.red, "not-a-game")
+        self.assertEqual(self.red.game_id, self.game_id)
+        self.assertIn(self.game_id, self.service.rooms)
+        with self.assertRaises(ValueError):
+            self.service.join(Player("third", lambda: None), self.game_id)
 
-        self.joiner.emit('join_game', {'game_id': game_id})
-        self.assertTrue(game.is_full())
-
-        self.creator.emit('drop_token', {'stick_index': 0})
-        self.assertEqual(game.board[0], ['red'])
-        self.assertEqual(game.get_current_player(), 'black')
-
-        with patch.object(socketio, 'emit', wraps=socketio.emit) as emit:
-            self.creator.emit('reset_game')
-        self.assertEqual(emit.call_args.args[0], 'game_started')
-        self.assertEqual(game.board[0], [])
-        self.assertEqual(game.get_current_player(), 'red')
+    def test_disconnect_ends_game_for_opponent(self):
+        self.service.leave(self.red)
+        self.assertNotIn(self.game_id, self.service.rooms)
+        self.assertIsNone(self.black.game_id)
+        self.assertIn("disconnected", self.black.message)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()
