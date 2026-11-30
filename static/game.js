@@ -451,19 +451,28 @@ class Game3D {
         if (copyGameIdBtn) {
             copyGameIdBtn.addEventListener('click', () => {
                 const gameId = document.getElementById('game-id-display').value;
-            navigator.clipboard.writeText(gameId).then(() => {
-                alert('Game ID copied to clipboard!');
+                navigator.clipboard.writeText(gameId).then(() => {
+                    alert('Game ID copied to clipboard!');
+                });
             });
-        });
+        }
         
-        document.getElementById('play-again-btn').addEventListener('click', () => {
-            document.getElementById('game-over-modal').classList.remove('active');
-            this.socket.emit('reset_game');
-        });
+        const playAgainBtn = document.getElementById('play-again-btn');
+        if (playAgainBtn) {
+            playAgainBtn.addEventListener('click', () => {
+                document.getElementById('game-over-modal').classList.remove('active');
+                this.socket.emit('reset_game');
+            });
+        }
         
-        document.getElementById('reset-game-btn').addEventListener('click', () => {
-            this.socket.emit('reset_game');
-        });
+        const resetGameBtn = document.getElementById('reset-game-btn');
+        if (resetGameBtn) {
+            resetGameBtn.addEventListener('click', () => {
+                this.socket.emit('reset_game');
+            });
+        }
+        
+        console.log('UI listeners setup complete');
     }
     
     updatePlayerInfo() {
