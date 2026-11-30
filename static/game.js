@@ -315,9 +315,7 @@ class Game3D {
 
         this.socket.on('disconnect', (reason) => {
             console.log('⚠️ Socket.IO disconnected. Reason:', reason);
-            if (reason === 'io server disconnect') {
-                document.getElementById('status').textContent = 'Server disconnected. Reconnecting...';
-            }
+            document.getElementById('status').textContent = 'Disconnected. Attempting to reconnect...';
         });
 
         this.socket.on('error', (error) => {
@@ -379,6 +377,7 @@ class Game3D {
             this.updateBoard(data.board);
             this.updateTokens(data.red_tokens, data.black_tokens);
             document.getElementById('status').textContent = `Your color: ${this.playerColor}`;
+            document.getElementById('game-over-modal').classList.remove('active');
             document.getElementById('reset-game-btn').classList.add('hidden');
             
             this.updatePlayerInfo();
@@ -435,8 +434,10 @@ class Game3D {
         if (createGameBtn) {
             createGameBtn.addEventListener('click', () => {
                 console.log('Create Game button clicked!');
-                console.log('Socket connected:', this.socket.connected);
-                console.log('Emitting create_game...');
+                if (!this.socket.connected) {
+                    document.getElementById('status').textContent = 'Not connected. Please wait for reconnection.';
+                    return;
+                }
                 this.socket.emit('create_game');
             });
         } else {
@@ -457,6 +458,10 @@ class Game3D {
                 const gameId = document.getElementById('join-game-id').value;
                 console.log('Join submitted with game ID:', gameId);
                 if (gameId.trim()) {
+                    if (!this.socket.connected) {
+                        document.getElementById('status').textContent = 'Not connected. Please wait for reconnection.';
+                        return;
+                    }
                     this.socket.emit('join_game', { game_id: gameId });
                 }
             });
@@ -517,7 +522,3 @@ class Game3D {
         document.getElementById('black-tokens').textContent = blackTokens;
     }
 }
-
-window.addEventListener('DOMContentLoaded', () => {
-    new Game3D();
-});

@@ -78,6 +78,7 @@ def handle_create_game(data=None):
     player = players[sid]
     player.game_id = game_id
     player.color = 'red'
+    game.add_player(player.player_id, player.color)
     
     join_room(game_id)
     print(f"[DEBUG] About to emit game_created for game_id={game_id}")
@@ -166,7 +167,7 @@ def handle_reset_game():
     if player.game_id and player.game_id in games:
         game = games[player.game_id]
         game.reset()
-        socketio.emit('board_updated', {
+        socketio.emit('game_started', {
             'board': game.get_board(),
             'current_player': game.get_current_player(),
             'red_tokens': game.get_tokens_remaining('red'),

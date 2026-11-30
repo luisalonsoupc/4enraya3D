@@ -119,6 +119,7 @@ Create a shareable link in your Render dashboard:
 
 ### "Can't connect to game server"
 - Check if service is running (should say "Live" in Render)
+- Verify the Render start command is `gunicorn --worker-class eventlet -w 1 app:app`
 - Refresh the page
 - Try a different browser
 - Check browser console for errors (F12)
