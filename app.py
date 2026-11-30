@@ -5,19 +5,12 @@ import os
 from game_logic import Game, GameState
 import uuid
 
-# Configure gevent for async support
-try:
-    from gevent import pywsgi
-    from geventwebsocket.handler import WebSocketHandler
-except ImportError:
-    pass
-
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-secret-key')
 CORS(app)
 socketio = SocketIO(app, 
     cors_allowed_origins="*",
-    async_mode='gevent',
+    async_mode='eventlet',
     ping_timeout=60,
     ping_interval=10,
     transports=['websocket', 'polling'],
