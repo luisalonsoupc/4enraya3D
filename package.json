@@ -1,0 +1,8 @@
+{
+  "name": "4enraya3D",
+  "version": "1.0.0",
+  "description": "3D Connect 4 Game - Multiplayer online game",
+  "engines": {
+    "python": "3.9"
+  }
+}
