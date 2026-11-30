@@ -1,6 +1,12 @@
 class Game3D {
     constructor() {
-        this.socket = io();
+        this.socket = io(window.location.href, {
+            reconnection: true,
+            reconnectionDelay: 1000,
+            reconnectionDelayMax: 5000,
+            reconnectionAttempts: 10,
+            transports: ['websocket', 'polling']
+        });
         this.gameId = null;
         this.playerColor = null;
         this.currentPlayer = null;
