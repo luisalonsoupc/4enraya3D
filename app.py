@@ -10,7 +10,6 @@ app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-secret-key')
 CORS(app)
 socketio = SocketIO(app, 
     cors_allowed_origins="*",
-    async_mode='eventlet',
     ping_timeout=60,
     ping_interval=10,
     transports=['websocket', 'polling'],
