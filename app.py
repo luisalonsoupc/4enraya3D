@@ -17,19 +17,92 @@ service = GameService()
 def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     figure = go.Figure()
     dimmed = not is_my_turn
-    stick_color = "#756b61" if dimmed else "#ad9472"
+    stick_color = "#62594f" if dimmed else "#b88753"
+    lighting = {"ambient": 0.32, "diffuse": 0.88, "specular": 0.55, "roughness": 0.34}
+    lightposition = {"x": -100, "y": -180, "z": 500}
+
+    def cylinder_mesh(center_x, center_y, radius, bottom, top, sides=24):
+        x_points, y_points, z_points = [], [], []
+        i_faces, j_faces, k_faces = [], [], []
+        for z in (bottom, top):
+            for step in range(sides):
+                angle = 2 * pi * step / sides
+                x_points.append(center_x + radius * cos(angle))
+                y_points.append(center_y + radius * sin(angle))
+                z_points.append(z)
+        bottom_center, top_center = len(x_points), len(x_points) + 1
+        x_points.extend((center_x, center_x))
+        y_points.extend((center_y, center_y))
+        z_points.extend((bottom, top))
+        for step in range(sides):
+            current, following = step, (step + 1) % sides
+            upper_current, upper_following = current + sides, following + sides
+            i_faces.extend((current, current, upper_current, bottom_center, top_center))
+            j_faces.extend((following, upper_current, upper_following, following, upper_current))
+            k_faces.extend((upper_current, upper_following, following, current, upper_following))
+        return x_points, y_points, z_points, i_faces, j_faces, k_faces
+
     for index in range(16):
         x, y = index % 4, index // 4
         highlighted = index == hover_index
-        figure.add_trace(go.Scatter3d(
-            x=[x] * 17, y=[y] * 17, z=[step / 4 for step in range(17)], mode="lines+markers",
-            line={"color": "#ffe06b" if highlighted else stick_color, "width": 14 if highlighted else 9},
-            marker={"size": 5, "color": "#ffe06b" if highlighted else stick_color},
-            hovertext=f"Stick {index + 1}", hoverinfo="text",
+        mesh = cylinder_mesh(x, y, 0.13 if highlighted else 0.105, 0, 4)
+        figure.add_trace(go.Mesh3d(
+            x=mesh[0], y=mesh[1], z=mesh[2], i=mesh[3], j=mesh[4], k=mesh[5],
+            color="#ffe06b" if highlighted else stick_color,
+            lighting=lighting, lightposition=lightposition, flatshading=False,
+            name=f"Stick {index + 1}", hovertext=f"Stick {index + 1}", hoverinfo="text",
             showlegend=False,
         ))
 
-    ring_colors = {"red": "#ff4444", "black": "#252525"}
+    board_top = -0.04
+    board_bottom = -0.22
+    board_color = "#44392e" if dimmed else "#765438"
+    figure.add_trace(go.Mesh3d(
+        x=[-0.65, 3.65, 3.65, -0.65],
+        y=[-0.65, -0.65, 3.65, 3.65],
+        z=[board_top] * 4,
+        i=[0, 0], j=[1, 2], k=[2, 3],
+        color=board_color,
+        lighting=lighting, lightposition=lightposition,
+        name="Board", hoverinfo="skip", showlegend=False,
+    ))
+    figure.add_trace(go.Mesh3d(
+        x=[-0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65, -0.65],
+        y=[-0.65, -0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65],
+        z=[board_bottom] * 4 + [board_top] * 4,
+        i=[0, 0, 0, 0, 1, 1, 2, 2, 3, 3],
+        j=[2, 3, 1, 5, 2, 6, 3, 7, 0, 4],
+        k=[1, 2, 5, 4, 6, 5, 7, 6, 4, 7],
+        color="#30251b" if dimmed else "#51361f",
+        lighting=lighting, lightposition=lightposition,
+        name="Board edge", hoverinfo="skip", showlegend=False,
+    ))
+
+    shadow_x, shadow_y, shadow_z = [], [], []
+    shadow_i, shadow_j, shadow_k = [], [], []
+    for index in range(16):
+        center_x, center_y = index % 4 + 0.07, index // 4 + 0.1
+        start = len(shadow_x)
+        shadow_x.append(center_x)
+        shadow_y.append(center_y)
+        shadow_z.append(board_top + 0.002)
+        for step in range(16):
+            angle = 2 * pi * step / 16
+            shadow_x.append(center_x + 0.2 * cos(angle))
+            shadow_y.append(center_y + 0.14 * sin(angle))
+            shadow_z.append(board_top + 0.002)
+        for step in range(16):
+            shadow_i.append(start)
+            shadow_j.append(start + 1 + step)
+            shadow_k.append(start + 1 + (step + 1) % 16)
+    figure.add_trace(go.Mesh3d(
+        x=shadow_x, y=shadow_y, z=shadow_z,
+        i=shadow_i, j=shadow_j, k=shadow_k,
+        color="#100b08", opacity=0.34 if dimmed else 0.26,
+        name="Soft stick shadows", hoverinfo="skip", showlegend=False,
+    ))
+
+    ring_colors = {"red": "#ff4444", "black": "#3c424b"}
     for color, marker_color in ring_colors.items():
         x_points, y_points, z_points = [], [], []
         i_faces, j_faces, k_faces = [], [], []
@@ -71,7 +144,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
                 i=i_faces, j=j_faces, k=k_faces,
                 color=marker_color,
                 opacity=0.58 if dimmed else 1,
-                lighting={"ambient": 0.45, "diffuse": 0.8, "specular": 0.35, "roughness": 0.45},
+                lighting=lighting, lightposition=lightposition, flatshading=False,
                 hoverinfo="skip", showlegend=False,
             ))
 
@@ -82,9 +155,9 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         uirevision="board",
         scene={
             "bgcolor": background,
-            "xaxis": {"range": [-0.7, 3.7], "visible": False},
-            "yaxis": {"range": [-0.7, 3.7], "visible": False},
-            "zaxis": {"range": [0, 5.2], "visible": False},
+            "xaxis": {"range": [-0.8, 3.8], "visible": False},
+            "yaxis": {"range": [-0.8, 3.8], "visible": False},
+            "zaxis": {"range": [-0.25, 5.2], "visible": False},
             "aspectmode": "cube",
         },
     )
@@ -128,21 +201,11 @@ class GameView:
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
         self.join_button.on_click(lambda event: self.perform(service.join, self.player, self.join_id.value))
         self.reset_button.on_click(lambda event: self.perform(service.reset, self.player))
-        self.stick_buttons = []
-        for index in range(16):
-            button = pn.widgets.Button(name=str(index + 1), disabled=True, width=55)
-            button.on_click(lambda event, index=index: self.play_move(index))
-            self.stick_buttons.append(button)
-        grid = pn.Column(*[
-            pn.Row(*self.stick_buttons[row * 4:(row + 1) * 4])
-            for row in range(4)
-        ])
         controls = pn.Column(
             "## Game Status", self.status, self.game_id, self.players, self.tokens,
             self.create_button, self.join_id, self.join_button, self.reset_button,
             "### Open games", "Click a game code to join.", self.lobby_games,
-            "### Select a stick", grid,
-            "Drag the board to rotate. Scroll to zoom. Hover a stick to highlight it, then click to drop a ring.",
+            "Drag the board to rotate. Scroll to zoom. Hover a stick to highlight it, then click that stick to drop a ring.",
             width=300, styles={"flex": "0 1 300px"},
         )
         self.layout = pn.Column(
@@ -259,8 +322,6 @@ class GameView:
             }
             self.board.object = board_figure([[] for _ in range(16)], hover_index=self.hovered_stick)
             self.reset_button.visible = False
-            for button in self.stick_buttons:
-                button.disabled = True
             return
 
         game = room.game
@@ -320,15 +381,13 @@ class GameView:
             dropping = {
                 "index": self.animation["index"],
                 "color": self.animation["color"],
-                "z": 4.8 + (target_z - 4.8) * progress,
+                "z": target_z + (4.8 - target_z) * (1 - progress) ** 3,
             }
         self.board.object = board_figure(
             board_state, is_my_turn=is_my_turn,
             hover_index=self.hovered_stick, dropping=dropping,
         )
         self.reset_button.visible = game.state == GameState.FINISHED
-        for index, button in enumerate(self.stick_buttons):
-            button.disabled = not game.is_valid_move(index, self.player.color)
 
     @staticmethod
     def find_single_drop(previous_board, current_board):

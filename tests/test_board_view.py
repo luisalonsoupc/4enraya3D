@@ -11,9 +11,12 @@ class BoardViewTest(unittest.TestCase):
         active = board_figure(board, hover_index=4)
         inactive = board_figure(board, is_my_turn=False)
 
-        self.assertEqual(active.data[4].line.color, "#ffe06b")
-        self.assertEqual(active.data[4].line.width, 14)
-        self.assertEqual(len(inactive.data), 16)
+        self.assertEqual(active.data[4].color, "#ffe06b")
+        self.assertEqual(active.data[4].name, "Stick 5")
+        self.assertAlmostEqual(max(active.data[4].x) - min(active.data[4].x), 0.26)
+        self.assertEqual(len([trace for trace in inactive.data[:16] if isinstance(trace, go.Mesh3d)]), 16)
+        self.assertIn("Board", [trace.name for trace in inactive.data])
+        self.assertIn("Soft stick shadows", [trace.name for trace in inactive.data])
         self.assertNotEqual(active.layout.scene.bgcolor, inactive.layout.scene.bgcolor)
 
     def test_drop_ring_uses_animated_vertical_position(self):
