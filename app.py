@@ -1,6 +1,7 @@
 import os
 import time
 from math import cos, pi, sin
+from urllib.parse import quote
 from uuid import uuid4
 
 import panel as pn
@@ -11,14 +12,27 @@ from game_service import GameService, Player
 
 
 pn.extension("plotly")
+pn.config.raw_css.append(
+    ".js-plotly-plot .plotly, .js-plotly-plot .plotly * "
+    "{ cursor: var(--drop-ring-cursor, crosshair) !important; }"
+)
 service = GameService()
+
+
+def ring_cursor(color):
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
+        f'<circle cx="16" cy="16" r="9" fill="none" stroke="{color}" stroke-width="5"/>'
+        f'<circle cx="16" cy="16" r="2" fill="{color}"/></svg>'
+    )
+    return f'url("data:image/svg+xml,{quote(svg, safe="")}") 16 16, crosshair'
 
 
 def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     figure = go.Figure()
     dimmed = not is_my_turn
-    stick_color = "#62594f" if dimmed else "#b88753"
-    lighting = {"ambient": 0.32, "diffuse": 0.88, "specular": 0.55, "roughness": 0.34}
+    stick_color = "#705c47" if dimmed else "#a97648"
+    lighting = {"ambient": 0.48, "diffuse": 0.68, "specular": 0.06, "roughness": 0.94}
     lightposition = {"x": -100, "y": -180, "z": 500}
 
     def cylinder_mesh(center_x, center_y, radius, bottom, top, sides=24):
@@ -42,13 +56,36 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             k_faces.extend((upper_current, upper_following, following, current, upper_following))
         return x_points, y_points, z_points, i_faces, j_faces, k_faces
 
+    def torus_mesh(center_x, center_y, center_z):
+        x_points, y_points, z_points = [], [], []
+        i_faces, j_faces, k_faces = [], [], []
+        around_steps, tube_steps = 24, 10
+        for around in range(around_steps):
+            angle = 2 * pi * around / around_steps
+            for tube in range(tube_steps):
+                tube_angle = 2 * pi * tube / tube_steps
+                radius = 0.22 + 0.065 * cos(tube_angle)
+                x_points.append(center_x + radius * cos(angle))
+                y_points.append(center_y + radius * sin(angle))
+                z_points.append(center_z + 0.065 * sin(tube_angle))
+        for around in range(around_steps):
+            for tube in range(tube_steps):
+                first = around * tube_steps + tube
+                second = ((around + 1) % around_steps) * tube_steps + tube
+                third = ((around + 1) % around_steps) * tube_steps + (tube + 1) % tube_steps
+                fourth = around * tube_steps + (tube + 1) % tube_steps
+                i_faces.extend((first, first))
+                j_faces.extend((second, third))
+                k_faces.extend((third, fourth))
+        return x_points, y_points, z_points, i_faces, j_faces, k_faces
+
     for index in range(16):
         x, y = index % 4, index // 4
         highlighted = index == hover_index
         mesh = cylinder_mesh(x, y, 0.13 if highlighted else 0.105, 0, 4)
         figure.add_trace(go.Mesh3d(
             x=mesh[0], y=mesh[1], z=mesh[2], i=mesh[3], j=mesh[4], k=mesh[5],
-            color="#ffe06b" if highlighted else stick_color,
+            color="#e8c27d" if highlighted else stick_color,
             lighting=lighting, lightposition=lightposition, flatshading=False,
             name=f"Stick {index + 1}", hovertext=f"Stick {index + 1}", hoverinfo="text",
             showlegend=False,
@@ -59,7 +96,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     board_color = "#44392e" if dimmed else "#765438"
     figure.add_trace(go.Mesh3d(
         x=[-0.65, 3.65, 3.65, -0.65],
-        y=[-0.65, -0.65, 3.65, 3.65],
+        y=[-1.75, -1.75, 3.65, 3.65],
         z=[board_top] * 4,
         i=[0, 0], j=[1, 2], k=[2, 3],
         color=board_color,
@@ -68,7 +105,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     ))
     figure.add_trace(go.Mesh3d(
         x=[-0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65, -0.65],
-        y=[-0.65, -0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65],
+        y=[-1.75, -1.75, 3.65, 3.65, -1.75, -1.75, 3.65, 3.65],
         z=[board_bottom] * 4 + [board_top] * 4,
         i=[0, 0, 0, 0, 1, 1, 2, 2, 3, 3],
         j=[2, 3, 1, 5, 2, 6, 3, 7, 0, 4],
@@ -107,37 +144,18 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         x_points, y_points, z_points = [], [], []
         i_faces, j_faces, k_faces = [], [], []
 
-        def add_ring(center_x, center_y, center_z):
-            around_steps, tube_steps = 24, 10
-            start = len(x_points)
-            for around in range(around_steps):
-                angle = 2 * pi * around / around_steps
-                for tube in range(tube_steps):
-                    tube_angle = 2 * pi * tube / tube_steps
-                    radius = 0.22 + 0.065 * cos(tube_angle)
-                    x_points.append(center_x + radius * cos(angle))
-                    y_points.append(center_y + radius * sin(angle))
-                    z_points.append(center_z + 0.065 * sin(tube_angle))
-            for around in range(around_steps):
-                for tube in range(tube_steps):
-                    first = start + around * tube_steps + tube
-                    second = start + ((around + 1) % around_steps) * tube_steps + tube
-                    third = start + ((around + 1) % around_steps) * tube_steps + (tube + 1) % tube_steps
-                    fourth = start + around * tube_steps + (tube + 1) % tube_steps
-                    i_faces.extend((first, second))
-                    j_faces.extend((second, third))
-                    k_faces.extend((third, fourth))
-                    i_faces.append(first)
-                    j_faces.append(third)
-                    k_faces.append(fourth)
-
         for index, stick in enumerate(board):
             for level, token in enumerate(stick):
                 if token != color:
                     continue
-                add_ring(index % 4, index // 4, level + 0.45)
-        if dropping and dropping["color"] == color:
-            add_ring(dropping["index"] % 4, dropping["index"] // 4, dropping["z"])
+                mesh = torus_mesh(index % 4, index // 4, level + 0.45)
+                offset = len(x_points)
+                x_points.extend(mesh[0])
+                y_points.extend(mesh[1])
+                z_points.extend(mesh[2])
+                i_faces.extend(offset + face for face in mesh[3])
+                j_faces.extend(offset + face for face in mesh[4])
+                k_faces.extend(offset + face for face in mesh[5])
         if x_points:
             figure.add_trace(go.Mesh3d(
                 x=x_points, y=y_points, z=z_points,
@@ -148,6 +166,17 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
                 hoverinfo="skip", showlegend=False,
             ))
 
+    if dropping:
+        mesh = torus_mesh(dropping["index"] % 4, dropping["index"] // 4, dropping["z"])
+        figure.add_trace(go.Mesh3d(
+            x=mesh[0], y=mesh[1], z=mesh[2],
+            i=mesh[3], j=mesh[4], k=mesh[5],
+            color=ring_colors[dropping["color"]],
+            opacity=0.58 if dimmed else 1,
+            lighting=lighting, lightposition=lightposition, flatshading=False,
+            name="Dropping ring", hoverinfo="skip", showlegend=False,
+        ))
+
     background = "#0b0c14" if dimmed else "#10111d"
     figure.update_layout(
         paper_bgcolor=background,
@@ -156,9 +185,10 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         scene={
             "bgcolor": background,
             "xaxis": {"range": [-0.8, 3.8], "visible": False},
-            "yaxis": {"range": [-0.8, 3.8], "visible": False},
+            "yaxis": {"range": [-1.9, 3.8], "visible": False},
             "zaxis": {"range": [-0.25, 5.2], "visible": False},
             "aspectmode": "cube",
+            "dragmode": "orbit",
         },
     )
     return figure
@@ -184,8 +214,11 @@ class GameView:
         self.board = pn.pane.Plotly(
             board_figure([[] for _ in range(16)]),
             config={"displayModeBar": False, "scrollZoom": True},
-            sizing_mode="stretch_width", min_width=300, height=500,
-            styles={"flex": "1 1 500px"},
+            sizing_mode="stretch_width", min_width=300, height=600,
+            styles={
+                "flex": "1 1 500px",
+                "--drop-ring-cursor": ring_cursor("#ff4444"),
+            },
         )
         self.board.param.watch(self.on_board_click, "click_data")
         self.board.param.watch(self.on_board_hover, "hover_data")
@@ -197,6 +230,7 @@ class GameView:
         self._lobby_game_ids = None
         self.hovered_stick = None
         self.animation = None
+        self._animation_callback = None
         self._displayed_board = None
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
         self.join_button.on_click(lambda event: self.perform(service.join, self.player, self.join_id.value))
@@ -205,7 +239,7 @@ class GameView:
             "## Game Status", self.status, self.game_id, self.players, self.tokens,
             self.create_button, self.join_id, self.join_button, self.reset_button,
             "### Open games", "Click a game code to join.", self.lobby_games,
-            "Drag the board to rotate. Scroll to zoom. Hover a stick to highlight it, then click that stick to drop a ring.",
+            "Drag anywhere on the board view to rotate. Hover a stick to highlight it, then click to drop the ring shown by your cursor.",
             width=300, styles={"flex": "0 1 300px"},
         )
         self.layout = pn.Column(
@@ -246,9 +280,20 @@ class GameView:
             or not room.game.is_valid_move(index, self.player.color)
         ):
             index = None
-        if index != self.hovered_stick:
-            self.hovered_stick = index
-            self.refresh()
+        if index == self.hovered_stick:
+            return
+        base_color = self._stick_color(room)
+        if self.hovered_stick is not None:
+            self.board.object.data[self.hovered_stick].color = base_color
+        self.hovered_stick = index
+        if index is not None:
+            self.board.object.data[index].color = "#e8c27d"
+
+    @staticmethod
+    def _stick_color(room):
+        if room and room.game.state == GameState.PLAYING:
+            return "#a97648"
+        return "#705c47"
 
     def play_move(self, index):
         room = service.rooms.get(self.player.game_id)
@@ -270,18 +315,24 @@ class GameView:
             "level": len(board_before[index]),
             "started": time.monotonic(),
         }
-        self.animate_drop()
+        self.refresh()
 
     def animate_drop(self):
+        self._animation_callback = None
         if self.animation is None:
             return
-        progress = min((time.monotonic() - self.animation["started"]) / 0.45, 1)
-        self.refresh()
+        progress = min((time.monotonic() - self.animation["started"]) / 0.7, 1)
+        eased_progress = progress * progress * (3 - 2 * progress)
+        center_z = self.animation["start_z"] + (
+            self.animation["target_z"] - self.animation["start_z"]
+        ) * eased_progress
+        trace = self.board.object.data[self.animation["trace_index"]]
+        trace.z = [center_z + offset for offset in self.animation["z_offsets"]]
         if progress >= 1:
             self.animation = None
             self.refresh()
             return
-        self.document.add_timeout_callback(self.animate_drop, 30)
+        self._animation_callback = self.document.add_timeout_callback(self.animate_drop, 16)
 
     def refresh_lobby(self):
         available_games = tuple(sorted(
@@ -311,6 +362,11 @@ class GameView:
         if room is None:
             self.animation = None
             self._displayed_board = None
+            self.hovered_stick = None
+            self.board.styles = {
+                **self.board.styles,
+                "--drop-ring-cursor": ring_cursor("#ff4444"),
+            }
             self.status.object = self.player.message
             self.game_id.object = ""
             self.players.object = "Red: Waiting | Black: Waiting"
@@ -341,6 +397,13 @@ class GameView:
                 self.animation = None
         self._displayed_board = current_board
         is_my_turn = game.state == GameState.PLAYING and game.get_current_player() == self.player.color
+        if not is_my_turn:
+            self.hovered_stick = None
+        cursor_color = "#ff4444" if game.get_current_player() == "red" else "#3c424b"
+        self.board.styles = {
+            **self.board.styles,
+            "--drop-ring-cursor": ring_cursor(cursor_color),
+        }
         self.game_id.object = f"**Game ID:** `{game.game_id}`"
         self.players.object = (
             f"Red: {'You' if self.player.color == 'red' else 'Opponent'} | "
@@ -375,18 +438,28 @@ class GameView:
         board_state = game.board
         dropping = None
         if self.animation:
-            progress = min((time.monotonic() - self.animation["started"]) / 0.45, 1)
+            progress = min((time.monotonic() - self.animation["started"]) / 0.7, 1)
+            eased_progress = progress * progress * (3 - 2 * progress)
             board_state = self.animation["board"]
             target_z = self.animation["level"] + 0.45
             dropping = {
                 "index": self.animation["index"],
                 "color": self.animation["color"],
-                "z": target_z + (4.8 - target_z) * (1 - progress) ** 3,
+                "z": 4.8 + (target_z - 4.8) * eased_progress,
             }
         self.board.object = board_figure(
             board_state, is_my_turn=is_my_turn,
             hover_index=self.hovered_stick, dropping=dropping,
         )
+        if self.animation and dropping:
+            drop_trace_index = len(self.board.object.data) - 1
+            drop_trace = self.board.object.data[drop_trace_index]
+            self.animation["trace_index"] = drop_trace_index
+            self.animation["start_z"] = 4.8
+            self.animation["target_z"] = target_z
+            self.animation["z_offsets"] = tuple(z - dropping["z"] for z in drop_trace.z)
+            if self._animation_callback is None:
+                self._animation_callback = self.document.add_timeout_callback(self.animate_drop, 16)
         self.reset_button.visible = game.state == GameState.FINISHED
 
     @staticmethod

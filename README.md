@@ -26,9 +26,10 @@ python app.py
 
 Open http://localhost:5000 in two browser windows. The first player selects
 **Create Game**; the second can click its code in **Open games** or enter the
-ID and select **Join Game**. Drag the board to rotate, scroll to zoom, and
-hover a stick to highlight it before clicking to drop a ring. The board
-animates each drop. Select **Play Again** after a game ends.
+ID and select **Join Game**. Scroll to zoom, and drag anywhere over the board
+view to rotate, including its extended front edge. The cursor shows your ring;
+hover a stick to highlight it and click it to drop the ring. Select
+**Play Again** after a game ends.
 
 ## Deploy and test
 
