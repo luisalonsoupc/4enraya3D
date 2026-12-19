@@ -25,9 +25,10 @@ python app.py
 ```
 
 Open http://localhost:5000 in two browser windows. The first player selects
-**Create Game** and shares the displayed ID; the second enters it and selects
-**Join Game**. Drag the board to rotate, scroll to zoom, and click a stick or
-its numbered button to drop a token. Select **Play Again** after a game ends.
+**Create Game**; the second can click its code in **Open games** or enter the
+ID and select **Join Game**. Drag the board to rotate, scroll to zoom, and
+hover a stick to highlight it before clicking to drop a ring. The board
+animates each drop. Select **Play Again** after a game ends.
 
 ## Deploy and test
 
