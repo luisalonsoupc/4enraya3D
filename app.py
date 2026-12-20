@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import panel as pn
 import plotly.graph_objects as go
+from bokeh.models import CustomJS
 
 from game_logic import GameState
 from game_service import GameService, Player
@@ -34,40 +35,38 @@ STICK_HIGHLIGHT_LIGHTING = {
 }
 
 
-def update_stick_highlight(figure, previous_index, current_index, base_color):
-    updates, lighting_updates, indexes = [], [], []
-    if previous_index is not None and 0 <= previous_index < 16:
-        updates.append(base_color)
-        lighting_updates.append(STICK_LIGHTING)
-        indexes.append(previous_index)
-    if current_index is not None and 0 <= current_index < 16:
-        updates.append(STICK_HIGHLIGHT_COLOR)
-        lighting_updates.append(STICK_HIGHLIGHT_LIGHTING)
-        indexes.append(current_index)
-    if indexes:
-        figure.plotly_restyle(
-            {"color": updates, "lighting": lighting_updates}, indexes
-        )
+def update_stick_highlight(figure, current_index, base_color):
+    colors = [
+        STICK_HIGHLIGHT_COLOR if index == current_index else base_color
+        for index in range(16)
+    ]
+    lighting = [
+        STICK_HIGHLIGHT_LIGHTING if index == current_index else STICK_LIGHTING
+        for index in range(16)
+    ]
+    figure.plotly_restyle(
+        {"color": colors, "lighting": lighting}, list(range(16))
+    )
 
 
 def stick_index_from_point(point):
-    custom_index = point.get("customdata")
-    if isinstance(custom_index, int) and 0 <= custom_index < 16:
-        return custom_index
-
     curve_index = point.get("curveNumber")
     if isinstance(curve_index, int) and 0 <= curve_index < 16:
         return curve_index
 
-    x, y = point.get("x"), point.get("y")
-    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
-        return None
-    stick_x, stick_y = round(x), round(y)
-    if not (0 <= stick_x < 4 and 0 <= stick_y < 4):
-        return None
-    if (x - stick_x) ** 2 + (y - stick_y) ** 2 > 0.4 ** 2:
-        return None
-    return stick_y * 4 + stick_x
+    custom_index = point.get("customdata")
+    if isinstance(custom_index, int) and 0 <= custom_index < 16:
+        return custom_index
+
+    return None
+
+
+def stick_index_from_points(points):
+    for point in points:
+        index = stick_index_from_point(point)
+        if index is not None:
+            return index
+    return None
 
 
 def ring_cursor(color):
@@ -194,7 +193,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
 
     ring_colors = {"red": "#ff4444", "black": "#3c424b"}
     for color, marker_color in ring_colors.items():
-        x_points, y_points, z_points = [], [], []
+        x_points, y_points, z_points, customdata = [], [], [], []
         i_faces, j_faces, k_faces = [], [], []
 
         for index, stick in enumerate(board):
@@ -206,6 +205,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
                 x_points.extend(mesh[0])
                 y_points.extend(mesh[1])
                 z_points.extend(mesh[2])
+                customdata.extend([index] * len(mesh[0]))
                 i_faces.extend(offset + face for face in mesh[3])
                 j_faces.extend(offset + face for face in mesh[4])
                 k_faces.extend(offset + face for face in mesh[5])
@@ -213,10 +213,11 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             figure.add_trace(go.Mesh3d(
                 x=x_points, y=y_points, z=z_points,
                 i=i_faces, j=j_faces, k=k_faces,
+                customdata=customdata,
                 color=marker_color,
                 opacity=0.58 if dimmed else 1,
                 lighting=lighting, lightposition=lightposition, flatshading=False,
-                hoverinfo="skip", showlegend=False,
+                hoverinfo="none", showlegend=False,
             ))
 
     if dropping:
@@ -224,16 +225,18 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         figure.add_trace(go.Mesh3d(
             x=mesh[0], y=mesh[1], z=mesh[2],
             i=mesh[3], j=mesh[4], k=mesh[5],
+            customdata=[dropping["index"]] * len(mesh[0]),
             color=ring_colors[dropping["color"]],
             opacity=0.58 if dimmed else 1,
             lighting=lighting, lightposition=lightposition, flatshading=False,
-            name="Dropping ring", hoverinfo="skip", showlegend=False,
+            name="Dropping ring", hoverinfo="none", showlegend=False,
         ))
 
     background = "#0b0c14" if dimmed else "#10111d"
     figure.update_layout(
         paper_bgcolor=background,
         margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        hovermode="closest",
         uirevision="board-camera",
         scene={
             "bgcolor": background,
@@ -275,6 +278,9 @@ class GameView:
             width=600, height=600,
             styles={"flex": "0 1 600px", "--drop-ring-cursor": ring_cursor("#ff4444")},
         )
+        self._gesture_state = pn.widgets.TextInput(value="", visible=False)
+        self._board_dragged = False
+        self._gesture_state.param.watch(self.on_board_gesture_state, "value")
         self.board.param.watch(self.on_board_click, "click_data")
         self.board.param.watch(self.on_board_hover, "hover_data")
         self.create_button = pn.widgets.Button(name="Create Game", button_type="primary")
@@ -284,6 +290,7 @@ class GameView:
         self.lobby_games = pn.Column(sizing_mode="stretch_width")
         self._lobby_game_ids = None
         self.hovered_stick = None
+        self._click_generation = 0
         self.animation = None
         self._animation_callback = None
         self._displayed_board = None
@@ -300,8 +307,56 @@ class GameView:
         self.layout = pn.Column(
             "# 4enraya3D",
             pn.FlexBox(self.board, controls, flex_wrap="wrap", sizing_mode="stretch_width"),
+            self._gesture_state,
             sizing_mode="stretch_width",
         )
+        def install_gesture_tracking():
+            for root_id, (layout_model, _) in self.layout._models.items():
+                board_model = self.board._models[root_id][0]
+                gesture_model = self._gesture_state._models[root_id][0]
+                gesture_model.js_on_change(
+                    "value",
+                    CustomJS(
+                        args={
+                            "layout": layout_model,
+                            "model": board_model,
+                            "state": gesture_model,
+                        },
+                        code="""
+                            function findView(view) {
+                                if (view.model.id === model.id) return view;
+                                for (const child of Object.values(view.child_views || {})) {
+                                    const found = findView(child);
+                                    if (found) return found;
+                                }
+                                return null;
+                            }
+                            if (state._gestureListenersInstalled) return;
+                            const view = findView(Bokeh.index[layout.id]);
+                            const graph = view?.el.querySelector(".js-plotly-plot");
+                            if (!graph) return;
+                            state._gestureListenersInstalled = true;
+                            let start = null;
+                            let gesture = 0;
+                            graph.addEventListener("pointerdown", (event) => {
+                                start = {x: event.clientX, y: event.clientY, dragged: false};
+                                state.value = `pressed-${++gesture}`;
+                            }, true);
+                            graph.addEventListener("pointermove", (event) => {
+                                if (!start || start.dragged) return;
+                                if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) {
+                                    start.dragged = true;
+                                    state.value = `dragged-${gesture}`;
+                                }
+                            }, true);
+                            graph.addEventListener("pointerup", () => { start = null; }, true);
+                            graph.addEventListener("pointercancel", () => { start = null; }, true);
+                        """,
+                    ),
+                )
+            self._gesture_state.value = "install"
+
+        pn.state.onload(install_gesture_tracking)
         pn.state.on_session_destroyed(lambda session: service.leave(self.player))
         self.refresh()
         pn.state.add_periodic_callback(self.refresh_lobby, period=1500)
@@ -315,20 +370,31 @@ class GameView:
         except ValueError as error:
             self.status.object = str(error)
 
+    def on_board_gesture_state(self, event):
+        self._board_dragged = event.new.startswith("dragged-")
+
     def on_board_click(self, event):
         if not event.new:
             return
         points = event.new.get("points", [])
-        for point in points:
-            index = stick_index_from_point(point)
-            if index is not None:
-                self.play_move(index)
-                break
+        if points and not self._board_dragged:
+            self._click_generation += 1
+            generation = self._click_generation
+            self.document.add_timeout_callback(
+                lambda: self.complete_board_click(points, generation), 120
+            )
         self.board.click_data = None
+
+    def complete_board_click(self, points, generation):
+        if generation != self._click_generation or self._board_dragged:
+            return
+        index = stick_index_from_points(points)
+        if index is not None:
+            self.play_move(index)
 
     def on_board_hover(self, event):
         points = (event.new or {}).get("points", [])
-        index = stick_index_from_point(points[0]) if points else None
+        index = stick_index_from_points(points)
         room = service.rooms.get(self.player.game_id)
         if (
             room is None or self.player.color is None
@@ -339,9 +405,7 @@ class GameView:
         if index == self.hovered_stick:
             return
         base_color = self._stick_color(room)
-        update_stick_highlight(
-            self.board.object, self.hovered_stick, index, base_color
-        )
+        update_stick_highlight(self.board.object, index, base_color)
         self.hovered_stick = index
 
     @staticmethod
