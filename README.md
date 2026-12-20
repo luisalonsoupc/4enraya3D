@@ -26,8 +26,8 @@ python app.py
 
 Open http://localhost:5000 in two browser windows. The first player selects
 **Create Game**; the second can click its code in **Open games** or enter the
-ID and select **Join Game**. Scroll to zoom, and drag anywhere over the board
-view to rotate, including its extended front edge. The cursor shows your ring;
+ID and select **Join Game**. Scroll to zoom, and drag anywhere in the square
+board view, including its black margin, to rotate. The cursor shows your ring;
 hover a stick to highlight it and click it to drop the ring. Select
 **Play Again** after a game ends.
 

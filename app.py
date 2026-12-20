@@ -17,6 +17,57 @@ pn.config.raw_css.append(
     "{ cursor: var(--drop-ring-cursor, crosshair) !important; }"
 )
 service = GameService()
+STICK_HIGHLIGHT_COLOR = "#39ff88"
+STICK_LIGHTING = {
+    "ambient": 0.48,
+    "diffuse": 0.68,
+    "specular": 0.06,
+    "roughness": 0.94,
+    "fresnel": 0,
+}
+STICK_HIGHLIGHT_LIGHTING = {
+    **STICK_LIGHTING,
+    "ambient": 1,
+    "specular": 0.8,
+    "roughness": 0.35,
+    "fresnel": 1,
+}
+
+
+def update_stick_highlight(figure, previous_index, current_index, base_color):
+    updates, lighting_updates, indexes = [], [], []
+    if previous_index is not None and 0 <= previous_index < 16:
+        updates.append(base_color)
+        lighting_updates.append(STICK_LIGHTING)
+        indexes.append(previous_index)
+    if current_index is not None and 0 <= current_index < 16:
+        updates.append(STICK_HIGHLIGHT_COLOR)
+        lighting_updates.append(STICK_HIGHLIGHT_LIGHTING)
+        indexes.append(current_index)
+    if indexes:
+        figure.plotly_restyle(
+            {"color": updates, "lighting": lighting_updates}, indexes
+        )
+
+
+def stick_index_from_point(point):
+    custom_index = point.get("customdata")
+    if isinstance(custom_index, int) and 0 <= custom_index < 16:
+        return custom_index
+
+    curve_index = point.get("curveNumber")
+    if isinstance(curve_index, int) and 0 <= curve_index < 16:
+        return curve_index
+
+    x, y = point.get("x"), point.get("y")
+    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+        return None
+    stick_x, stick_y = round(x), round(y)
+    if not (0 <= stick_x < 4 and 0 <= stick_y < 4):
+        return None
+    if (x - stick_x) ** 2 + (y - stick_y) ** 2 > 0.4 ** 2:
+        return None
+    return stick_y * 4 + stick_x
 
 
 def ring_cursor(color):
@@ -32,7 +83,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     figure = go.Figure()
     dimmed = not is_my_turn
     stick_color = "#705c47" if dimmed else "#a97648"
-    lighting = {"ambient": 0.48, "diffuse": 0.68, "specular": 0.06, "roughness": 0.94}
+    lighting = STICK_LIGHTING
     lightposition = {"x": -100, "y": -180, "z": 500}
 
     def cylinder_mesh(center_x, center_y, radius, bottom, top, sides=24):
@@ -82,12 +133,14 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     for index in range(16):
         x, y = index % 4, index // 4
         highlighted = index == hover_index
-        mesh = cylinder_mesh(x, y, 0.13 if highlighted else 0.105, 0, 4)
+        mesh = cylinder_mesh(x, y, 0.19 if highlighted else 0.16, 0, 4)
         figure.add_trace(go.Mesh3d(
             x=mesh[0], y=mesh[1], z=mesh[2], i=mesh[3], j=mesh[4], k=mesh[5],
-            color="#e8c27d" if highlighted else stick_color,
-            lighting=lighting, lightposition=lightposition, flatshading=False,
-            name=f"Stick {index + 1}", hovertext=f"Stick {index + 1}", hoverinfo="text",
+            customdata=[index] * len(mesh[0]),
+            color=STICK_HIGHLIGHT_COLOR if highlighted else stick_color,
+            lighting=STICK_HIGHLIGHT_LIGHTING if highlighted else lighting,
+            lightposition=lightposition, flatshading=False,
+            name=f"Stick {index + 1}", hoverinfo="none",
             showlegend=False,
         ))
 
@@ -96,7 +149,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     board_color = "#44392e" if dimmed else "#765438"
     figure.add_trace(go.Mesh3d(
         x=[-0.65, 3.65, 3.65, -0.65],
-        y=[-1.75, -1.75, 3.65, 3.65],
+        y=[-0.65, -0.65, 3.65, 3.65],
         z=[board_top] * 4,
         i=[0, 0], j=[1, 2], k=[2, 3],
         color=board_color,
@@ -105,7 +158,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     ))
     figure.add_trace(go.Mesh3d(
         x=[-0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65, -0.65],
-        y=[-1.75, -1.75, 3.65, 3.65, -1.75, -1.75, 3.65, 3.65],
+        y=[-0.65, -0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65],
         z=[board_bottom] * 4 + [board_top] * 4,
         i=[0, 0, 0, 0, 1, 1, 2, 2, 3, 3],
         j=[2, 3, 1, 5, 2, 6, 3, 7, 0, 4],
@@ -181,14 +234,19 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     figure.update_layout(
         paper_bgcolor=background,
         margin={"l": 0, "r": 0, "t": 0, "b": 0},
-        uirevision="board",
+        uirevision="board-camera",
         scene={
             "bgcolor": background,
-            "xaxis": {"range": [-0.8, 3.8], "visible": False},
-            "yaxis": {"range": [-1.9, 3.8], "visible": False},
+            "xaxis": {"range": [-1.45, 4.45], "visible": False},
+            "yaxis": {"range": [-1.45, 4.45], "visible": False},
             "zaxis": {"range": [-0.25, 5.2], "visible": False},
             "aspectmode": "cube",
             "dragmode": "orbit",
+            "uirevision": "board-camera",
+            "camera": {
+                "eye": {"x": 1.55, "y": 1.55, "z": 1.45},
+                "up": {"x": 0, "y": 0, "z": 1},
+            },
         },
     )
     return figure
@@ -214,11 +272,8 @@ class GameView:
         self.board = pn.pane.Plotly(
             board_figure([[] for _ in range(16)]),
             config={"displayModeBar": False, "scrollZoom": True},
-            sizing_mode="stretch_width", min_width=300, height=600,
-            styles={
-                "flex": "1 1 500px",
-                "--drop-ring-cursor": ring_cursor("#ff4444"),
-            },
+            width=600, height=600,
+            styles={"flex": "0 1 600px", "--drop-ring-cursor": ring_cursor("#ff4444")},
         )
         self.board.param.watch(self.on_board_click, "click_data")
         self.board.param.watch(self.on_board_hover, "hover_data")
@@ -264,15 +319,16 @@ class GameView:
         if not event.new:
             return
         points = event.new.get("points", [])
-        if points:
-            index = points[0].get("curveNumber")
-            if isinstance(index, int) and 0 <= index < 16:
+        for point in points:
+            index = stick_index_from_point(point)
+            if index is not None:
                 self.play_move(index)
+                break
         self.board.click_data = None
 
     def on_board_hover(self, event):
         points = (event.new or {}).get("points", [])
-        index = points[0].get("curveNumber") if points else None
+        index = stick_index_from_point(points[0]) if points else None
         room = service.rooms.get(self.player.game_id)
         if (
             room is None or self.player.color is None
@@ -283,11 +339,10 @@ class GameView:
         if index == self.hovered_stick:
             return
         base_color = self._stick_color(room)
-        if self.hovered_stick is not None:
-            self.board.object.data[self.hovered_stick].color = base_color
+        update_stick_highlight(
+            self.board.object, self.hovered_stick, index, base_color
+        )
         self.hovered_stick = index
-        if index is not None:
-            self.board.object.data[index].color = "#e8c27d"
 
     @staticmethod
     def _stick_color(room):

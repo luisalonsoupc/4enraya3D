@@ -1,8 +1,12 @@
 import unittest
+from types import SimpleNamespace
 
 import plotly.graph_objects as go
 
-from app import board_figure, ring_cursor
+from app import (
+    GameView, board_figure, ring_cursor, stick_index_from_point,
+    update_stick_highlight,
+)
 
 
 class BoardViewTest(unittest.TestCase):
@@ -11,9 +15,12 @@ class BoardViewTest(unittest.TestCase):
         active = board_figure(board, hover_index=4)
         inactive = board_figure(board, is_my_turn=False)
 
-        self.assertEqual(active.data[4].color, "#e8c27d")
+        self.assertEqual(active.data[4].color, "#39ff88")
         self.assertEqual(active.data[4].name, "Stick 5")
-        self.assertAlmostEqual(max(active.data[4].x) - min(active.data[4].x), 0.26)
+        self.assertEqual(active.data[4].hoverinfo, "none")
+        self.assertIsNone(active.data[4].hovertext)
+        self.assertAlmostEqual(max(active.data[4].x) - min(active.data[4].x), 0.38)
+        self.assertAlmostEqual(max(inactive.data[4].x) - min(inactive.data[4].x), 0.32)
         self.assertEqual(
             len([trace for trace in inactive.data[:16] if isinstance(trace, go.Mesh3d)]),
             16,
@@ -22,10 +29,53 @@ class BoardViewTest(unittest.TestCase):
         self.assertIn("Soft stick shadows", [trace.name for trace in inactive.data])
         self.assertNotEqual(active.layout.scene.bgcolor, inactive.layout.scene.bgcolor)
         self.assertEqual(active.layout.scene.dragmode, "orbit")
-        self.assertLess(active.layout.scene.yaxis.range[0], -0.65)
+        self.assertEqual(active.layout.scene.xaxis.range, active.layout.scene.yaxis.range)
+        board_trace = next(trace for trace in active.data if trace.name == "Board")
+        self.assertAlmostEqual(max(board_trace.x) - min(board_trace.x), max(board_trace.y) - min(board_trace.y))
+        self.assertAlmostEqual(
+            min(board_trace.x) - active.layout.scene.xaxis.range[0],
+            active.layout.scene.xaxis.range[1] - max(board_trace.x),
+        )
         self.assertAlmostEqual(active.data[0].lighting.specular, 0.06)
         self.assertGreater(active.data[0].lighting.roughness, 0.9)
         self.assertNotEqual(ring_cursor("#ff4444"), ring_cursor("#3c424b"))
+
+    def test_hover_highlight_does_not_change_camera_or_stick_geometry(self):
+        figure = board_figure([[] for _ in range(16)])
+        camera = figure.layout.scene.camera.to_plotly_json()
+        stick_coordinates = tuple(figure.data[4].x), tuple(figure.data[4].y), tuple(figure.data[4].z)
+
+        update_stick_highlight(figure, None, 4, "#a97648")
+        self.assertEqual(figure.data[4].color, "#39ff88")
+        self.assertEqual(figure.data[4].lighting.fresnel, 1)
+        update_stick_highlight(figure, 4, None, "#a97648")
+
+        self.assertEqual(figure.data[4].color, "#a97648")
+        self.assertEqual(figure.data[4].lighting.fresnel, 0)
+        self.assertEqual(figure.layout.scene.camera.to_plotly_json(), camera)
+        self.assertEqual(
+            (tuple(figure.data[4].x), tuple(figure.data[4].y), tuple(figure.data[4].z)),
+            stick_coordinates,
+        )
+
+    def test_stick_selection_uses_stable_identity_or_nearby_hit_coordinates(self):
+        self.assertEqual(stick_index_from_point({"customdata": 6, "curveNumber": 19}), 6)
+        self.assertEqual(stick_index_from_point({"curveNumber": 7}), 7)
+        self.assertEqual(stick_index_from_point({"curveNumber": 20, "x": 1.2, "y": 2.1}), 9)
+        self.assertIsNone(stick_index_from_point({"curveNumber": 20, "x": 1.45, "y": 2.1}))
+
+    def test_board_click_uses_hit_coordinates_when_another_trace_was_clicked(self):
+        view = GameView.__new__(GameView)
+        view.board = SimpleNamespace(click_data={"points": []})
+        moves = []
+        view.play_move = moves.append
+
+        view.on_board_click(SimpleNamespace(
+            new={"points": [{"curveNumber": 20, "x": 1.2, "y": 2.1}]}
+        ))
+
+        self.assertEqual(moves, [9])
+        self.assertIsNone(view.board.click_data)
 
     def test_drop_ring_uses_animated_vertical_position(self):
         board = [[] for _ in range(16)]
