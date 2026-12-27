@@ -26,11 +26,15 @@ python app.py
 ```
 
 Open http://localhost:5000 in two browser windows. The first player selects
-**Create Game**; the second can click its code in **Open games** or enter the
-ID and select **Join Game**. Scroll to zoom, and drag anywhere in the square
-board view, including its black margin, to rotate. The cursor shows your ring;
-hover a stick to highlight it and click it to drop the ring. When someone wins,
-the winning rings pulse in their own color on both boards. Select **Play Again**
+**Create Game**; the second selects its code under **Join a game**. The colored
+cards show your color and whose turn it is; each small rectangle represents a
+remaining ring, arranged to suit the screen orientation. Scroll to zoom, and
+drag anywhere in the square board view, including its black margin, to rotate.
+With a mouse, hover a stick and click it to drop the ring shown by the cursor.
+On a touchscreen, tap a
+stick to highlight it, then tap the same stick again to drop a ring; tap a
+different stick to select that one instead. When someone wins,
+the winning rings pulse brightly from their own color toward white on both boards. Select **Play Again**
 after a game ends.
 Each player can rotate their own view at any time, including during the other
 player's turn and while a ring is falling. A falling ring pauses while you
@@ -48,6 +52,9 @@ tests with:
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+Node.js is needed for the browser interaction regression test; without it,
+that test is skipped.
 
 Games and player sessions are stored in memory. Use one server process and
 one Render instance; restarting or redeploying ends existing games.

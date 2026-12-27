@@ -1,4 +1,8 @@
+import json
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -8,10 +12,24 @@ from app import (
     ANIMATION_TIMEOUT_MS, GameView, RING_COLORS, board_figure, ring_cursor,
 )
 from game_logic import Game, GameState
-from game_service import Room
+from game_service import GameService, Room
 
 
 class BoardViewTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for browser callback tests")
+    def test_touch_and_mouse_interactions(self):
+        with patch("app.pn.state.onload") as onload, patch("app.pn.state.add_periodic_callback"):
+            view = GameView()
+            root = view.layout.get_root()
+            onload.call_args.args[0]()
+        model = view._gesture_state._models[root.id][0]
+        code = model.js_property_callbacks["change:value"][0].code
+        result = subprocess.run(
+            [shutil.which("node"), str(Path(__file__).with_name("touch_interaction.js"))],
+            input=json.dumps(code), text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_hover_highlights_a_stick_and_opponent_turn_dims_board(self):
         board = [[] for _ in range(16)]
         active = board_figure(board, hover_index=4)
@@ -21,8 +39,15 @@ class BoardViewTest(unittest.TestCase):
         self.assertEqual(active.data[4].name, "Stick 5")
         self.assertEqual(active.data[4].hoverinfo, "none")
         self.assertIsNone(active.data[4].hovertext)
-        self.assertAlmostEqual(max(active.data[4].x) - min(active.data[4].x), 0.38)
-        self.assertAlmostEqual(max(inactive.data[4].x) - min(inactive.data[4].x), 0.32)
+        for trace, body_width in ((active.data[4], 0.38), (inactive.data[4], 0.32)):
+            body = [x for x, z in zip(trace.x, trace.z) if z < 4]
+            cap = [x for x, z in zip(trace.x, trace.z) if 4.1 <= z < 4.15]
+            self.assertAlmostEqual(max(body) - min(body), body_width)
+            self.assertGreater(max(cap) - min(cap), body_width)
+            self.assertGreater(max(trace.z), 4.1)
+            self.assertEqual(set(trace.customdata), {4})
+        self.assertEqual(set(active.data[4].vertexcolor), {"#39ff88"})
+        self.assertGreater(len(set(inactive.data[4].vertexcolor)), 4)
         self.assertEqual(
             len([trace for trace in inactive.data[:16] if isinstance(trace, go.Mesh3d)]),
             16,
@@ -40,6 +65,23 @@ class BoardViewTest(unittest.TestCase):
             min(board_trace.x) - active.layout.scene.xaxis.range[0],
             active.layout.scene.xaxis.range[1] - max(board_trace.x),
         )
+        def luminance(color):
+            channels = [int(color[offset:offset + 2], 16) / 255 for offset in (1, 3, 5)]
+            linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+            return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+        for figure in (active, inactive):
+            base = next(trace for trace in figure.data if trace.name == "Board")
+            board_light = luminance(base.color)
+            stick_light = luminance(figure.data[0].color)
+            self.assertGreater((board_light + 0.05) / (stick_light + 0.05), 2)
+            grain_light = [luminance(color) for color in base.vertexcolor]
+            self.assertGreater(len(set(base.vertexcolor)), 20)
+            self.assertGreater(max(grain_light) - min(grain_light), 0.1)
+            self.assertGreater(
+                (sum(grain_light) / len(grain_light) + 0.05) / (stick_light + 0.05), 1.8,
+            )
+            self.assertEqual(len(set(base.z)), 1)
         self.assertAlmostEqual(active.data[0].lighting.specular, 0.06)
         self.assertGreater(active.data[0].lighting.roughness, 0.9)
         self.assertNotEqual(ring_cursor(RING_COLORS["red"]), ring_cursor(RING_COLORS["black"]))
@@ -57,6 +99,27 @@ class BoardViewTest(unittest.TestCase):
             self.assertAlmostEqual(center(ring.y), center(figure.data[9].y))
             self.assertGreater(max(ring.z) - min(ring.z), 0.18)
             self.assertGreater(max(ring.x) - min(ring.x), 0.8)
+
+    def test_dense_board_contains_every_ring_for_both_turns(self):
+        board = [
+            ["red" if (index + level) % 2 == 0 else "black" for level in range(4)]
+            for index in range(16)
+        ]
+        for is_my_turn in (True, False):
+            figure = board_figure(board, is_my_turn=is_my_turn)
+            for color in RING_COLORS:
+                trace = next(trace for trace in figure.data if trace.color == RING_COLORS[color])
+                self.assertEqual(len(trace.x), 32 * 240)
+                actual = {
+                    (trace.customdata[start], round(sum(trace.z[start:start + 240]) / 240, 2))
+                    for start in range(0, len(trace.x), 240)
+                }
+                expected = {
+                    (index, level + 0.45)
+                    for index, stick in enumerate(board)
+                    for level, token in enumerate(stick) if token == color
+                }
+                self.assertEqual(actual, expected)
 
     def test_browser_restyle_is_not_echoed_back_to_figure(self):
         view = GameView()
@@ -76,19 +139,70 @@ class BoardViewTest(unittest.TestCase):
             view.refresh()
             self.assertNotIn("0", view._selectable_sticks.value.split(","))
             self.assertIn("1", view._selectable_sticks.value.split(","))
-            self.assertIn("Your color: <strong>RED</strong>", view.identity.object)
+            self.assertIn(">YOU PLAY RED</div>", view.identity.object)
             self.assertIn(f'background:{RING_COLORS["red"]}', view.identity.object)
             self.assertIn("color:#10111d", view.identity.object)
             game.current_player_color = "black"
             view.refresh()
             self.assertEqual(view._selectable_sticks.value, "")
-            self.assertIn("BLUE", view.status.object)
-            self.assertIn("Blue", view.tokens.object)
+            self.assertIn(">BLUE's TURN</div>", view.turn.object)
+            self.assertIn(f'background:{RING_COLORS["black"]}', view.turn.object)
+            self.assertIn('aria-label="BLUE: 32 tokens remaining"', view.tokens.object)
             view.player.color = "black"
             view.refresh()
-            self.assertIn("Your color: <strong>BLUE</strong>", view.identity.object)
+            self.assertIn(">YOU PLAY BLUE</div>", view.identity.object)
             self.assertIn(f'background:{RING_COLORS["black"]}', view.identity.object)
             self.assertIn("color:#10111d", view.identity.object)
+
+    def test_lobby_game_and_token_indicators_follow_game_flow(self):
+        service = GameService()
+        red, blue = GameView(), GameView()
+        red.player.notify = red.refresh
+        blue.player.notify = blue.refresh
+        with patch("app.service", service):
+            red.refresh()
+            blue.refresh()
+            self.assertTrue(red.lobby_screen.visible)
+            self.assertFalse(red.game_screen.visible)
+            red.perform(service.join, red.player, "missing")
+            self.assertTrue(red.lobby_notice.visible)
+            self.assertIn("not found", red.lobby_notice.object)
+            red.create_button.clicks += 1
+            self.assertFalse(red.lobby_screen.visible)
+            self.assertTrue(red.game_screen.visible)
+            self.assertFalse(red.lobby_notice.visible)
+            self.assertTrue(red.game_id.visible)
+            self.assertFalse(red.turn.visible)
+            self.assertEqual(red.tokens.object.count('aria-hidden="true"'), 64)
+
+            blue.refresh_lobby()
+            self.assertEqual(blue.lobby_games[0].name, red.player.game_id)
+            blue.lobby_games[0].clicks += 1
+            self.assertTrue(blue.game_screen.visible)
+            self.assertFalse(red.game_id.visible)
+            self.assertTrue(red.turn.visible)
+            self.assertIn(">RED's TURN</div>", blue.turn.object)
+            self.assertIn(">YOU PLAY BLUE</div>", blue.identity.object)
+
+            self.assertFalse(blue.play_move(3))
+            self.assertTrue(blue.status.visible)
+            self.assertIn("not valid", blue.status.object)
+            service.move(red.player, 3)
+            for view in (red, blue):
+                self.assertIn('aria-label="RED: 31 tokens remaining"', view.tokens.object)
+                self.assertIn('aria-label="BLUE: 32 tokens remaining"', view.tokens.object)
+                self.assertEqual(view.tokens.object.count('aria-hidden="true"'), 63)
+                self.assertIn(">BLUE's TURN</div>", view.turn.object)
+
+            game = service.rooms[red.player.game_id].game
+            game.tokens_per_player["red"] = 0
+            red.refresh()
+            self.assertIn('aria-label="RED: 0 tokens remaining"', red.tokens.object)
+            self.assertEqual(red.tokens.object.count('aria-hidden="true"'), 32)
+            service.leave(red.player)
+            self.assertTrue(blue.lobby_screen.visible)
+            self.assertFalse(blue.game_screen.visible)
+            self.assertIn("disconnected", blue.lobby_notice.object)
 
     def test_board_gesture_selects_only_valid_stick_indices(self):
         view = GameView.__new__(GameView)
@@ -176,6 +290,61 @@ class BoardViewTest(unittest.TestCase):
             self.assertEqual(view.animation["index"], 7)
             view.on_board_gesture_state(SimpleNamespace(new=f"finished-{view.animation['id']}"))
             self.assertEqual(view._displayed_board, game.board)
+
+    def test_local_move_renders_coalesced_opponent_move_during_animation(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+
+        def move(player, index):
+            level = len(game.board[index])
+            game.drop_token(index, player.color)
+            room.last_move = (index, player.color, level)
+
+        with patch("app.service.rooms", {"game": room}), patch("app.service.move", side_effect=move):
+            for index in range(12):
+                game.board[index] = ["red", "black", "red", "black"]
+            game.board[3] = ["red", "black"]
+            game.board[7] = ["red", "black"]
+            view.refresh()
+            game.drop_token(7, "black")
+            room.last_move = (7, "black", 2)
+            self.assertTrue(view.play_move(3))
+            black_rings = [
+                trace for trace in view.board.object.data
+                if trace.color == RING_COLORS["black"]
+            ]
+            self.assertEqual(len(black_rings), 1)
+            trace = black_rings[0]
+            rings = {
+                (trace.customdata[start], round(sum(trace.z[start:start + 240]) / 240, 2))
+                for start in range(0, len(trace.x), 240)
+            }
+            self.assertIn((7, 2.45), rings)
+
+    def test_local_move_rebuilds_a_deferred_board(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+
+        def move(player, index):
+            game.drop_token(index, player.color)
+            room.last_move = (index, player.color, 0)
+
+        with patch("app.service.rooms", {"game": room}), patch("app.service.move", side_effect=move):
+            view.refresh()
+            view._board_render_pending = True
+            self.assertTrue(view.play_move(3))
+            self.assertFalse(view.animation["local"])
+            self.assertEqual(view.board.object.data[-1].name, "Dropping ring")
 
     def test_animation_timeout_settles_the_authoritative_board(self):
         view = GameView()
@@ -341,7 +510,9 @@ class BoardViewTest(unittest.TestCase):
                 winning = [trace for trace in traces if trace.name == "Winning ring"]
                 self.assertEqual(len(winning), 4)
                 self.assertTrue(all(trace.color == RING_COLORS["black"] and trace.opacity == 1 for trace in winning))
-                self.assertTrue(all(trace.lighting.ambient < 1 and trace.lighting.diffuse > 0 for trace in winning))
+                self.assertTrue(all(0.6 <= trace.lighting.ambient < 1 and trace.lighting.diffuse >= 0.8 for trace in winning))
+                self.assertTrue(all(trace.lighting.specular >= 0.9 for trace in winning))
+                self.assertTrue(all(trace.meta == "black" for trace in winning))
                 self.assertEqual(
                     {round(sum(trace.z) / len(trace.z), 2) for trace in winning},
                     {0.45, 1.45, 2.45, 3.45},

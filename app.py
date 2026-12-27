@@ -22,13 +22,38 @@ service = GameService()
 STICK_SPACING = 1.5
 RING_COLORS = {"red": "#ff4444", "black": "#2787ff"}
 STICK_HIGHLIGHT_COLOR = "#39ff88"
-WINNING_RING_LIGHTING = {
-    "ambient": 0.4,
-    "diffuse": 0.8,
-    "specular": 0.75,
-    "roughness": 0.3,
-    "fresnel": 0.2,
+BUTTON_STYLE = "button.bk-btn {font-size: 17px; font-weight: 700; border-radius: 10px;}"
+TOKEN_STYLE = """
+.token-grid {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;}
+@media (orientation: portrait) {
+    .token-grid {grid-template-columns: repeat(16, minmax(0, 1fr));}
 }
+"""
+CONTROLS_STYLE = """
+:host {
+    --controls-basis: 164px;
+    --card-padding: 12px 8px;
+    --card-font-size: 13px;
+    --card-letter-spacing: .02em;
+}
+@media (orientation: portrait) {
+    :host {
+        --controls-basis: 100%;
+        --card-padding: 14px 18px;
+        --card-font-size: 16px;
+        --card-letter-spacing: .04em;
+    }
+}
+"""
+WINNING_RING_LIGHTING = {
+    "ambient": 0.65,
+    "diffuse": 0.8,
+    "specular": 0.9,
+    "roughness": 0.25,
+    "fresnel": 0.5,
+}
+WINNING_GLOW_MIN = 0.3
+WINNING_GLOW_MAX = 0.88
 ANIMATION_TIMEOUT_MS = 8000
 STICK_LIGHTING = {
     "ambient": 0.48,
@@ -53,6 +78,40 @@ def ring_cursor(color):
         f'<circle cx="16" cy="16" r="2" fill="{color}"/></svg>'
     )
     return f'url("data:image/svg+xml,{quote(svg, safe="")}") 16 16, crosshair'
+
+
+def color_card(text, color):
+    return (
+        f'<div aria-label="{text}" style="background:{RING_COLORS[color]};'
+        'color:#10111d;border-radius:12px;padding:var(--card-padding, 14px 18px);'
+        'font-size:var(--card-font-size, 16px);font-weight:800;'
+        'letter-spacing:var(--card-letter-spacing, .04em)">'
+        f'{text}</div>'
+    )
+
+
+def remaining_tokens(game):
+    groups = []
+    for color, name in (("red", "RED"), ("black", "BLUE")):
+        count = game.get_tokens_remaining(color)
+        tokens = "".join(
+            f'<span aria-hidden="true" style="height:20px;border-radius:4px;'
+            f'background:{RING_COLORS[color]};box-shadow:inset 0 2px 0 #fff4,inset 0 -3px 0 #0003"></span>'
+            for _ in range(count)
+        )
+        groups.append(
+            f'<div aria-label="{name}: {count} tokens remaining" style="margin-bottom:16px">'
+            f'<div style="font-size:12px;letter-spacing:.1em;font-weight:800;'
+            f'color:#625747;margin-bottom:8px">{name}</div>'
+            f'<div class="token-grid">{tokens}</div></div>'
+        )
+    return "".join(groups)
+
+
+def shade_color(rgb, shade):
+    return "#{:02x}{:02x}{:02x}".format(
+        *(min(255, max(0, round(channel * shade))) for channel in rgb)
+    )
 
 
 def stick_position(index):
@@ -93,35 +152,63 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
     lighting = STICK_LIGHTING
     lightposition = {"x": -100, "y": -180, "z": 500}
 
-    def cylinder_mesh(center_x, center_y, radius, bottom, top, sides=24):
+    def stick_mesh(center_x, center_y, index, highlighted, sides=24):
         x_points, y_points, z_points = [], [], []
         i_faces, j_faces, k_faces = [], [], []
-        for z in (bottom, top):
+        vertex_colors = []
+        radius = 0.19 if highlighted else 0.16
+        cap_radius = 0.235 if highlighted else 0.21
+        profile = [(4 * step / 12, radius, False) for step in range(13)]
+        profile += [(4.02, cap_radius, True), (4.13, cap_radius, True), (4.17, cap_radius * 0.9, True)]
+        base_rgb = tuple(int(stick_color[offset:offset + 2], 16) for offset in (1, 3, 5))
+
+        def wood_color(angle, z, cap=False):
+            if highlighted:
+                return STICK_HIGHLIGHT_COLOR
+            grain = 0.94 + 0.1 * sin(5 * angle + 0.55 * sin(1.6 * z + index))
+            grain += 0.04 * sin(11 * angle + 0.8 * z + index)
+            if cap:
+                grain *= 1.06
+            return shade_color(base_rgb, grain)
+
+        for z, ring_radius, cap in profile:
             for step in range(sides):
                 angle = 2 * pi * step / sides
-                x_points.append(center_x + radius * cos(angle))
-                y_points.append(center_y + radius * sin(angle))
+                x_points.append(center_x + ring_radius * cos(angle))
+                y_points.append(center_y + ring_radius * sin(angle))
                 z_points.append(z)
+                vertex_colors.append(wood_color(angle, z, cap))
+        for ring in range(len(profile) - 1):
+            for step in range(sides):
+                current = ring * sides + step
+                following = ring * sides + (step + 1) % sides
+                upper_current, upper_following = current + sides, following + sides
+                i_faces.extend((current, following))
+                j_faces.extend((following, upper_following))
+                k_faces.extend((upper_current, upper_current))
         bottom_center, top_center = len(x_points), len(x_points) + 1
         x_points.extend((center_x, center_x))
         y_points.extend((center_y, center_y))
-        z_points.extend((bottom, top))
+        z_points.extend((0, profile[-1][0]))
+        vertex_colors.extend((wood_color(0, 0), wood_color(0, profile[-1][0], True)))
         for step in range(sides):
             current, following = step, (step + 1) % sides
-            upper_current, upper_following = current + sides, following + sides
-            i_faces.extend((current, following, bottom_center, top_center))
-            j_faces.extend((following, upper_following, following, upper_current))
-            k_faces.extend((upper_current, upper_current, current, upper_following))
-        return x_points, y_points, z_points, i_faces, j_faces, k_faces
+            upper_current = (len(profile) - 1) * sides + current
+            upper_following = (len(profile) - 1) * sides + following
+            i_faces.extend((bottom_center, top_center))
+            j_faces.extend((following, upper_current))
+            k_faces.extend((current, upper_following))
+        return x_points, y_points, z_points, i_faces, j_faces, k_faces, vertex_colors
 
     for index in range(16):
         x, y = stick_position(index)
         highlighted = index == hover_index
-        mesh = cylinder_mesh(x, y, 0.19 if highlighted else 0.16, 0, 4)
+        mesh = stick_mesh(x, y, index, highlighted)
         figure.add_trace(go.Mesh3d(
             x=mesh[0], y=mesh[1], z=mesh[2], i=mesh[3], j=mesh[4], k=mesh[5],
             customdata=[index] * len(mesh[0]),
             color=STICK_HIGHLIGHT_COLOR if highlighted else stick_color,
+            vertexcolor=mesh[6],
             lighting=STICK_HIGHLIGHT_LIGHTING if highlighted else lighting,
             lightposition=lightposition, flatshading=False,
             name=f"Stick {index + 1}", hoverinfo="none",
@@ -131,13 +218,29 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
     board_top = -0.04
     board_bottom = -0.22
     board_min, board_max = -0.65, 3 * STICK_SPACING + 0.65
-    board_color = "#44392e" if dimmed else "#765438"
+    board_color = "#b69a76" if dimmed else "#d9b78c"
+    board_rgb = tuple(int(board_color[offset:offset + 2], 16) for offset in (1, 3, 5))
+    board_x, board_y, board_z, board_colors = [], [], [], []
+    board_i, board_j, board_k = [], [], []
+    x_steps, y_steps = 16, 64
+    for row in range(y_steps + 1):
+        y = board_min + (board_max - board_min) * row / y_steps
+        for column in range(x_steps + 1):
+            x = board_min + (board_max - board_min) * column / x_steps
+            grain = 0.95 + 0.065 * sin(6.7 * y + 0.42 * sin(1.1 * x))
+            grain += 0.035 * sin(14 * y + 0.65 * sin(1.9 * x))
+            board_x.append(x)
+            board_y.append(y)
+            board_z.append(board_top)
+            board_colors.append(shade_color(board_rgb, grain))
+            if row < y_steps and column < x_steps:
+                first = row * (x_steps + 1) + column
+                board_i.extend((first, first))
+                board_j.extend((first + 1, first + x_steps + 2))
+                board_k.extend((first + x_steps + 2, first + x_steps + 1))
     figure.add_trace(go.Mesh3d(
-        x=[board_min, board_max, board_max, board_min],
-        y=[board_min, board_min, board_max, board_max],
-        z=[board_top] * 4,
-        i=[0, 0], j=[1, 2], k=[2, 3],
-        color=board_color,
+        x=board_x, y=board_y, z=board_z, i=board_i, j=board_j, k=board_k,
+        color=board_color, vertexcolor=board_colors,
         lighting=lighting, lightposition=lightposition,
         name="Board", hoverinfo="skip", showlegend=False,
     ))
@@ -220,7 +323,8 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
             i=mesh[3], j=mesh[4], k=mesh[5],
             color=RING_COLORS[color], opacity=1,
             lighting=WINNING_RING_LIGHTING, lightposition=lightposition,
-            flatshading=False, name="Winning ring", hoverinfo="skip", showlegend=False,
+            flatshading=False, name="Winning ring", meta=color,
+            hoverinfo="skip", showlegend=False,
         ))
 
     if dropping:
@@ -274,17 +378,22 @@ class GameView:
                 "font-weight": "bold",
             },
         )
-        self.identity = pn.pane.HTML("<strong>Your color: not assigned</strong>")
+        self.identity = pn.pane.HTML("", sizing_mode="stretch_width")
+        self.turn = pn.pane.HTML("", sizing_mode="stretch_width")
         self.game_id = pn.pane.Markdown("")
-        self.players = pn.pane.Markdown("Red: Waiting | Blue: Waiting")
-        self.tokens = pn.pane.Markdown("Red tokens: 32 | Blue tokens: 32")
+        self.tokens = pn.pane.HTML("", sizing_mode="stretch_width", stylesheets=[TOKEN_STYLE])
+        self.lobby_notice = pn.pane.Markdown("", visible=False)
         self.board = pn.pane.Plotly(
             board_figure([[] for _ in range(16)]),
             config={"displayModeBar": False, "scrollZoom": True},
             # Browser restyles must not be echoed back as new animation frames.
             link_figure=False,
-            width=600, height=600,
-            styles={"flex": "0 1 600px", "--drop-ring-cursor": ring_cursor(RING_COLORS["red"])},
+            max_width=600, aspect_ratio=1, sizing_mode="scale_width", margin=0,
+            styles={
+                "aspect-ratio": "1 / 1", "height": "auto",
+                "min-height": "0", "overflow": "hidden",
+                "--drop-ring-cursor": ring_cursor(RING_COLORS["red"]),
+            },
         )
         self._gesture_state = pn.widgets.TextInput(value="", visible=False)
         self._selectable_sticks = pn.widgets.TextInput(value="", visible=False)
@@ -294,9 +403,10 @@ class GameView:
         self._board_render_pending = False
         self._gesture_state.param.watch(self.on_board_gesture_state, "value")
         self.board.param.watch(self.on_board_relayout, "relayout_data")
-        self.create_button = pn.widgets.Button(name="Create Game", button_type="primary")
-        self.join_id = pn.widgets.TextInput(name="Game ID")
-        self.join_button = pn.widgets.Button(name="Join Game", button_type="primary")
+        self.create_button = pn.widgets.Button(
+            name="Create Game", button_type="primary", height=64, sizing_mode="stretch_width",
+            stylesheets=[BUTTON_STYLE],
+        )
         self.reset_button = pn.widgets.Button(name="Play Again", button_type="primary", visible=False)
         self.lobby_games = pn.Column(sizing_mode="stretch_width")
         self._lobby_game_ids = None
@@ -306,18 +416,45 @@ class GameView:
         self._displayed_board = None
         self._preview_move = None
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
-        self.join_button.on_click(lambda event: self.perform(service.join, self.player, self.join_id.value))
         self.reset_button.on_click(lambda event: self.perform(service.reset, self.player))
+        self.instructions = pn.pane.HTML(
+            '<div style="color:#5d554b;font-size:13px;line-height:1.5;padding:12px 2px">'
+            '<strong>Rotate</strong> · Drag the board<br>'
+            '<strong>Play</strong> · Click a stick, or tap twice on a touchscreen</div>',
+            sizing_mode="stretch_width",
+        )
+        board_area = pn.Column(
+            self.board, self.instructions, max_width=600, sizing_mode="stretch_width",
+            margin=0, styles={"flex": "1 1 400px", "min-width": "0"},
+        )
         controls = pn.Column(
-            "## Game Status", self.status, self.identity, self.game_id, self.players, self.tokens,
-            self.create_button, self.join_id, self.join_button, self.reset_button,
-            "### Open games", "Click a game code to join.", self.lobby_games,
-            "Drag anywhere on the board view to rotate. Hover a stick to highlight it, then click to drop the ring shown by your cursor.",
-            width=300, styles={"flex": "0 1 300px"},
+            self.identity, self.turn, self.status, self.game_id, self.tokens, self.reset_button,
+            sizing_mode="stretch_width", stylesheets=[CONTROLS_STYLE],
+            styles={"flex": "0 1 var(--controls-basis)", "padding": "8px", "min-width": "0"},
+        )
+        lobby_card = pn.Column(
+            self.create_button,
+            pn.pane.HTML(
+                '<div style="text-align:center;color:#766a5a;font-size:.78em;'
+                'font-weight:800;letter-spacing:.12em;padding:12px 0 4px">JOIN A GAME</div>'
+            ),
+            self.lobby_games, self.lobby_notice,
+            max_width=460, sizing_mode="stretch_width",
+            styles={
+                "padding": "28px", "background": "#f8f3e9", "border-radius": "18px",
+                "border": "1px solid #e8ddcb", "flex": "0 1 460px", "min-width": "0",
+            },
+        )
+        self.lobby_screen = pn.FlexBox(
+            lobby_card, justify_content="center", sizing_mode="stretch_width",
+        )
+        self.game_screen = pn.FlexBox(
+            board_area, controls, flex_wrap="wrap", sizing_mode="stretch_width", visible=False,
         )
         self.layout = pn.Column(
             "# 4enraya3D",
-            pn.FlexBox(self.board, controls, flex_wrap="wrap", sizing_mode="stretch_width"),
+            self.lobby_screen,
+            self.game_screen,
             self._gesture_state,
             self._selectable_sticks,
             self._board_info,
@@ -357,6 +494,8 @@ class GameView:
                             "stickSpacing": STICK_SPACING,
                             "highlightColor": STICK_HIGHLIGHT_COLOR,
                             "highlightLighting": STICK_HIGHLIGHT_LIGHTING,
+                            "glowMin": WINNING_GLOW_MIN,
+                            "glowMax": WINNING_GLOW_MAX,
                         },
                         code="""
                             function findView(view) {
@@ -412,6 +551,8 @@ class GameView:
                             let clearTimer = null;
                             let movePending = false;
                             let pendingGesture = null;
+                            let pendingTouch = null;
+                            let pointerMode = "mouse";
                             let glowRunning = false;
                             let lastGlowFrame = 0;
                             async function pulseWinningRings(now) {
@@ -424,10 +565,20 @@ class GameView:
                                 if (!start && now - lastGlowFrame >= 100) {
                                     lastGlowFrame = now;
                                     const pulse = (1 - Math.cos(now * 2 * Math.PI / 1600)) / 2;
+                                    const whiteMix = glowMin + (glowMax - glowMin) * pulse;
+                                    const colors = indices.map((index) => {
+                                        const base = ringColors[graph.data[index].meta];
+                                        const channels = [1, 3, 5].map((offset) => {
+                                            const value = parseInt(base.slice(offset, offset + 2), 16);
+                                            return Math.round(value + (255 - value) * whiteMix);
+                                        });
+                                        return `rgb(${channels.join(",")})`;
+                                    });
                                     try {
                                         await Plotly.restyle(graph, {
-                                            "lighting.ambient": 0.35 + 0.3 * pulse,
-                                            "lighting.specular": 0.6 + 0.35 * pulse,
+                                            color: colors,
+                                            "lighting.ambient": 0.65 + 0.3 * pulse,
+                                            "lighting.specular": 0.7 + 0.3 * pulse,
                                         }, indices);
                                     } catch (error) {
                                         console.error("Could not animate winning rings", error);
@@ -469,7 +620,11 @@ class GameView:
                                             index === next ? highlightColor : model.data[index].color);
                                         const lighting = indices.map((index) =>
                                             index === next ? highlightLighting : model.data[index].lighting);
-                                        await Plotly.restyle(graph, {color: colors, lighting}, indices);
+                                        const vertexcolor = indices.map((index) =>
+                                            index === next
+                                                ? model.data[index].vertexcolor.map(() => highlightColor)
+                                                : model.data[index].vertexcolor);
+                                        await Plotly.restyle(graph, {color: colors, lighting, vertexcolor}, indices);
                                         shown = next;
                                     }
                                 } catch (error) {
@@ -489,16 +644,21 @@ class GameView:
                                 }
                                 if (!isSelectable(hovered)) setHover(null);
                             };
-                            graph.addEventListener("pointermove", () => { ++pointerVersion; }, true);
+                            graph.addEventListener("pointermove", (event) => {
+                                if (event.pointerType === "mouse") {
+                                    pointerMode = "mouse";
+                                    ++pointerVersion;
+                                }
+                            }, true);
                             graph.on("plotly_hover", (data) => {
                                 // Restyling can emit another hover without any pointer movement.
-                                if (start || hoverVersion === pointerVersion) return;
+                                if (pointerMode !== "mouse" || start || hoverVersion === pointerVersion) return;
                                 clearTimeout(clearTimer);
                                 hoverVersion = pointerVersion;
                                 setHover(stickIndex(data.points?.[0]));
                             });
                             graph.on("plotly_unhover", () => {
-                                if (start) return;
+                                if (pointerMode !== "mouse" || start) return;
                                 const version = pointerVersion;
                                 clearTimeout(clearTimer);
                                 clearTimer = setTimeout(() => {
@@ -553,6 +713,8 @@ class GameView:
                                 state._stopDrop();
                                 movePending = false;
                                 pendingGesture = null;
+                                pendingTouch = null;
+                                setHover(null);
                             };
                             state._rejectDrop = (gesture) => {
                                 if (pendingGesture !== gesture) return;
@@ -698,20 +860,41 @@ class GameView:
                             };
                             graph.addEventListener("pointerdown", (event) => {
                                 if (event.button !== 0) return;
-                                const target = stickIndex(graph._hoverdata?.[0]);
+                                if (start) {
+                                    if (event.pointerId !== start.pointerId) start.dragged = true;
+                                    pendingTouch = null;
+                                    return;
+                                }
+                                pendingTouch = null;
+                                if (event.pointerType === "touch" && pointerMode !== "touch") setHover(null);
+                                pointerMode = event.pointerType === "touch" ? "touch" : "mouse";
+                                if (pointerMode === "touch") clearTimeout(clearTimer);
+                                const target = pointerMode === "mouse" ? stickIndex(graph._hoverdata?.[0]) : null;
                                 const index = isSelectable(target) ? target : null;
-                                start = {x: event.clientX, y: event.clientY, index, dragged: false};
+                                start = {
+                                    x: event.clientX, y: event.clientY, index, dragged: false,
+                                    pointerId: event.pointerId, touch: pointerMode === "touch",
+                                    time: event.timeStamp,
+                                };
                                 ++gesture;
                                 state.value = `pressed-${gesture}`;
                             }, true);
                             window.addEventListener("pointermove", (event) => {
-                                if (!start || start.dragged) return;
-                                if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) {
+                                if (!start || start.dragged || event.pointerId !== start.pointerId) return;
+                                if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > (start.touch ? 12 : 4)) {
                                     start.dragged = true;
                                 }
                             }, true);
                             window.addEventListener("pointerup", (event) => {
-                                if (start) {
+                                if (start && event.pointerId === start.pointerId) {
+                                    if (start.touch) {
+                                        if (!start.dragged && event.timeStamp - start.time <= 600) {
+                                            pendingTouch = {gesture};
+                                        }
+                                        state.value = `released-${gesture}`;
+                                        start = null;
+                                        return;
+                                    }
                                     if (!start.dragged && event.button === 0 &&
                                         Number.isInteger(start.index) && start.index >= 0 && start.index < 16) {
                                         try {
@@ -724,13 +907,36 @@ class GameView:
                                     } else {
                                         state.value = `released-${gesture}`;
                                     }
+                                    start = null;
                                 }
-                                start = null;
                             }, true);
-                            window.addEventListener("pointercancel", () => {
-                                if (start) state.value = `released-${gesture}`;
-                                start = null;
+                            window.addEventListener("pointercancel", (event) => {
+                                if (start && event.pointerId === start.pointerId) {
+                                    state.value = `released-${gesture}`;
+                                    start = null;
+                                }
+                                pendingTouch = null;
                             }, true);
+                            graph.on("plotly_click", (data) => {
+                                const touch = pendingTouch;
+                                pendingTouch = null;
+                                if (!touch || pointerMode !== "touch") return;
+                                const index = stickIndex(data.points?.[0]);
+                                if (!isSelectable(index)) {
+                                    setHover(null);
+                                } else if (hovered !== index) {
+                                    setHover(index);
+                                } else {
+                                    setHover(null);
+                                    try {
+                                        state._startPreview(index, touch.gesture);
+                                        state.value = `clicked-${index}-${touch.gesture}`;
+                                    } catch (error) {
+                                        console.error("Could not start ring drop", error);
+                                        state.value = "moveerror";
+                                    }
+                                }
+                            });
                             if (state._pendingAnimation) {
                                 const parts = state._pendingAnimation.split("-");
                                 state._pendingAnimation = null;
@@ -739,7 +945,8 @@ class GameView:
                         """,
                     ),
                 )
-            self._gesture_state.value = "install"
+            if self.player.game_id is not None:
+                self._gesture_state.value = "install-0"
 
         pn.state.onload(install_gesture_tracking)
         pn.state.on_session_destroyed(lambda session: service.leave(self.player))
@@ -749,20 +956,25 @@ class GameView:
     def schedule_refresh(self):
         self.document.add_next_tick_callback(self.refresh)
 
+    def show_error(self, message):
+        target = self.lobby_notice if self.lobby_screen.visible else self.status
+        target.object = message
+        target.visible = True
+
     def perform(self, action, *args):
         try:
             action(*args)
         except ValueError as error:
-            self.status.object = str(error)
+            self.show_error(str(error))
 
     def on_board_gesture_state(self, event):
         parts = event.new.split("-")
         if parts[0] == "interactionerror":
-            self.status.object = "Could not initialize board interaction. Reload the page."
+            self.show_error("Could not initialize board interaction. Reload the page.")
         elif parts[0] == "moveerror":
-            self.status.object = "Could not start or confirm the ring drop."
+            self.show_error("Could not start or confirm the ring drop.")
         elif parts[0] == "glowerror":
-            self.status.object = "Could not animate the winning rings."
+            self.show_error("Could not animate the winning rings.")
         elif (
             len(parts) == 3 and parts[0] == "progress" and parts[1].isdigit()
             and self.animation and int(parts[1]) == self.animation["id"]
@@ -797,7 +1009,7 @@ class GameView:
         ):
             self.finish_animation(int(parts[1]))
             if parts[0] == "animationerror":
-                self.status.object = "Could not animate the ring drop."
+                self.show_error("Could not animate the ring drop.")
 
     def on_board_relayout(self, event):
         camera = (event.new or {}).get("scene.camera")
@@ -852,7 +1064,7 @@ class GameView:
             service.move(self.player, index)
             self.refresh()
         except ValueError as error:
-            self.status.object = str(error)
+            self.show_error(str(error))
             return False
         finally:
             self._preview_move = None
@@ -870,7 +1082,10 @@ class GameView:
         if available_games != self._lobby_game_ids:
             self._lobby_game_ids = available_games
             self.lobby_games.objects = [
-                pn.widgets.Button(name=game_id, button_type="light", sizing_mode="stretch_width")
+                pn.widgets.Button(
+                    name=game_id, button_type="light", height=56, sizing_mode="stretch_width",
+                    stylesheets=[BUTTON_STYLE],
+                )
                 for game_id in available_games
             ]
             for game_id, button in zip(available_games, self.lobby_games.objects):
@@ -883,6 +1098,9 @@ class GameView:
     def refresh(self):
         self.refresh_lobby()
         room = service.rooms.get(self.player.game_id)
+        entering_game = room is not None and not self.game_screen.visible
+        self.lobby_screen.visible = room is None
+        self.game_screen.visible = room is not None
         if room is None:
             if self._displayed_board is not None:
                 self._gesture_state.value = "cancel"
@@ -895,16 +1113,14 @@ class GameView:
                 **self.board.styles,
                 "--drop-ring-cursor": ring_cursor(RING_COLORS["red"]),
             }
-            self.status.object = self.player.message
-            self.identity.object = "<strong>Your color: not assigned</strong>"
+            message = self.player.message
+            self.lobby_notice.object = message if message != "Create or join a game." else ""
+            self.lobby_notice.visible = bool(self.lobby_notice.object)
+            self.status.visible = False
+            self.identity.object = ""
+            self.turn.object = ""
             self.game_id.object = ""
-            self.players.object = "Red: Waiting | Blue: Waiting"
-            self.tokens.object = "Red tokens: 32 | Blue tokens: 32"
-            self.status.styles = {
-                **self.status.styles,
-                "background": "#202237",
-                "color": "#f0f1f8",
-            }
+            self.tokens.object = ""
             self.board.object = board_figure([[] for _ in range(16)])
             self.reset_button.visible = False
             return
@@ -929,7 +1145,10 @@ class GameView:
                     self.animation = {
                         "id": self._animation_id, "board": before_drop,
                         "index": index, "color": color, "level": level,
-                        "local": room.last_move == self._preview_move and not previous_animation,
+                        "local": (
+                            room.last_move == self._preview_move and not previous_animation
+                            and not self._board_render_pending and before_drop == self._displayed_board
+                        ),
                         "progress_at": monotonic(),
                     }
                     self._animation_pending = True
@@ -943,22 +1162,17 @@ class GameView:
             str(index) for index in range(16)
             if is_my_turn and game.is_valid_move(index, self.player.color)
         )
+        self.lobby_notice.visible = False
         self.game_id.object = f"**Game ID:** `{game.game_id}`"
+        self.game_id.visible = game.state == GameState.WAITING
         player_name = "RED" if self.player.color == "red" else "BLUE"
-        player_color = RING_COLORS[self.player.color]
-        self.identity.object = (
-            f'<div style="background:{player_color};color:#10111d;padding:10px;'
-            'border-radius:6px;font-size:1.15em">'
-            f'Your color: <strong>{player_name}</strong></div>'
-        )
-        self.players.object = (
-            f"Red: {'You' if self.player.color == 'red' else 'Opponent'} | "
-            f"Blue: {'You' if self.player.color == 'black' else 'Opponent'}"
-        )
-        self.tokens.object = (
-            f"Red tokens: {game.get_tokens_remaining('red')} | "
-            f"Blue tokens: {game.get_tokens_remaining('black')}"
-        )
+        current_color = game.get_current_player()
+        current_name = "RED" if current_color == "red" else "BLUE"
+        self.identity.object = color_card(f"YOU PLAY {player_name}", self.player.color)
+        self.turn.object = color_card(f"{current_name}'s TURN", current_color)
+        self.turn.visible = game.state == GameState.PLAYING
+        self.tokens.object = remaining_tokens(game)
+        self.status.visible = game.state != GameState.PLAYING
         if game.state == GameState.WAITING:
             self.status.object = "Waiting for opponent. Share the game ID."
             status_color = "#a66b19"
@@ -970,12 +1184,8 @@ class GameView:
             )
             status_color = "#202237"
         else:
-            current_color = "RED" if game.get_current_player() == "red" else "BLUE"
-            self.status.object = (
-                f"## YOUR TURN — {current_color}" if is_my_turn
-                else f"**OPPONENT'S TURN — {current_color}**"
-            )
-            status_color = "#176b4a" if is_my_turn else "#5b472a"
+            self.status.object = ""
+            status_color = "#202237"
         self.status.styles = {
             **self.status.styles,
             "background": status_color,
@@ -1019,6 +1229,8 @@ class GameView:
         self.board.object = figure
         if self.animation and dropping:
             self.start_animation()
+        elif entering_game:
+            self._gesture_state.value = "install"
 
 
 def create_app():
