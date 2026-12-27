@@ -1,7 +1,8 @@
 # 4enraya3D
 
 Two players play Connect 4 on a 4 x 4 x 4 board. Create a game, share its ID,
-and join from a second browser. Red plays first; four tokens in a line wins.
+and join from a second browser. Red plays first against blue; four tokens in a
+line wins.
 
 The application and game rules are written in Python. Panel and Plotly provide
 the browser interface and 3D board, with a small browser-side script for

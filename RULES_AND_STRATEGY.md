@@ -9,7 +9,7 @@
 
 ### Token Mechanics
 - **Ring-shaped tokens** that stack vertically
-- **Two players**: Red (Player 1) and Black (Player 2)
+- **Two players**: Red (Player 1) and Blue (Player 2)
 - **Turn order**: Players alternate turns
 - **Action**: Drop one token per turn into any available stick
 - **Token count**: Each player has 32 tokens total

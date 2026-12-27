@@ -17,6 +17,8 @@ pn.config.raw_css.append(
     "{ cursor: var(--drop-ring-cursor, crosshair) !important; }"
 )
 service = GameService()
+STICK_SPACING = 1.5
+RING_COLORS = {"red": "#ff4444", "black": "#2787ff"}
 STICK_HIGHLIGHT_COLOR = "#39ff88"
 STICK_LIGHTING = {
     "ambient": 0.48,
@@ -34,40 +36,6 @@ STICK_HIGHLIGHT_LIGHTING = {
 }
 
 
-def update_stick_highlight(figure, current_index, base_color):
-    colors = [
-        STICK_HIGHLIGHT_COLOR if index == current_index else base_color
-        for index in range(16)
-    ]
-    lighting = [
-        STICK_HIGHLIGHT_LIGHTING if index == current_index else STICK_LIGHTING
-        for index in range(16)
-    ]
-    figure.plotly_restyle(
-        {"color": colors, "lighting": lighting}, list(range(16))
-    )
-
-
-def stick_index_from_point(point):
-    curve_index = point.get("curveNumber")
-    if isinstance(curve_index, int) and 0 <= curve_index < 16:
-        return curve_index
-
-    custom_index = point.get("customdata")
-    if isinstance(custom_index, int) and 0 <= custom_index < 16:
-        return custom_index
-
-    return None
-
-
-def stick_index_from_points(points):
-    for point in points:
-        index = stick_index_from_point(point)
-        if index is not None:
-            return index
-    return None
-
-
 def ring_cursor(color):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
@@ -75,6 +43,10 @@ def ring_cursor(color):
         f'<circle cx="16" cy="16" r="2" fill="{color}"/></svg>'
     )
     return f'url("data:image/svg+xml,{quote(svg, safe="")}") 16 16, crosshair'
+
+
+def stick_position(index):
+    return (index % 4 * STICK_SPACING, index // 4 * STICK_SPACING)
 
 
 def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
@@ -113,10 +85,10 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             angle = 2 * pi * around / around_steps
             for tube in range(tube_steps):
                 tube_angle = 2 * pi * tube / tube_steps
-                radius = 0.22 + 0.065 * cos(tube_angle)
+                radius = 0.31 + 0.10 * cos(tube_angle)
                 x_points.append(center_x + radius * cos(angle))
                 y_points.append(center_y + radius * sin(angle))
-                z_points.append(center_z + 0.065 * sin(tube_angle))
+                z_points.append(center_z + 0.10 * sin(tube_angle))
         for around in range(around_steps):
             for tube in range(tube_steps):
                 first = around * tube_steps + tube
@@ -129,7 +101,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         return x_points, y_points, z_points, i_faces, j_faces, k_faces
 
     for index in range(16):
-        x, y = index % 4, index // 4
+        x, y = stick_position(index)
         highlighted = index == hover_index
         mesh = cylinder_mesh(x, y, 0.19 if highlighted else 0.16, 0, 4)
         figure.add_trace(go.Mesh3d(
@@ -144,10 +116,11 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
 
     board_top = -0.04
     board_bottom = -0.22
+    board_min, board_max = -0.65, 3 * STICK_SPACING + 0.65
     board_color = "#44392e" if dimmed else "#765438"
     figure.add_trace(go.Mesh3d(
-        x=[-0.65, 3.65, 3.65, -0.65],
-        y=[-0.65, -0.65, 3.65, 3.65],
+        x=[board_min, board_max, board_max, board_min],
+        y=[board_min, board_min, board_max, board_max],
         z=[board_top] * 4,
         i=[0, 0], j=[1, 2], k=[2, 3],
         color=board_color,
@@ -155,8 +128,8 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         name="Board", hoverinfo="skip", showlegend=False,
     ))
     figure.add_trace(go.Mesh3d(
-        x=[-0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65, -0.65],
-        y=[-0.65, -0.65, 3.65, 3.65, -0.65, -0.65, 3.65, 3.65],
+        x=[board_min, board_max, board_max, board_min] * 2,
+        y=[board_min, board_min, board_max, board_max] * 2,
         z=[board_bottom] * 4 + [board_top] * 4,
         i=[0, 0, 0, 0, 1, 1, 2, 2, 3, 3],
         j=[2, 3, 1, 5, 2, 6, 3, 7, 0, 4],
@@ -169,7 +142,8 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
     shadow_x, shadow_y, shadow_z = [], [], []
     shadow_i, shadow_j, shadow_k = [], [], []
     for index in range(16):
-        center_x, center_y = index % 4 + 0.07, index // 4 + 0.1
+        x, y = stick_position(index)
+        center_x, center_y = x + 0.07, y + 0.1
         start = len(shadow_x)
         shadow_x.append(center_x)
         shadow_y.append(center_y)
@@ -190,8 +164,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         name="Soft stick shadows", hoverinfo="skip", showlegend=False,
     ))
 
-    ring_colors = {"red": "#ff4444", "black": "#3c424b"}
-    for color, marker_color in ring_colors.items():
+    for color, marker_color in RING_COLORS.items():
         x_points, y_points, z_points, customdata = [], [], [], []
         i_faces, j_faces, k_faces = [], [], []
 
@@ -199,7 +172,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             for level, token in enumerate(stick):
                 if token != color:
                     continue
-                mesh = torus_mesh(index % 4, index // 4, level + 0.45)
+                mesh = torus_mesh(*stick_position(index), level + 0.45)
                 offset = len(x_points)
                 x_points.extend(mesh[0])
                 y_points.extend(mesh[1])
@@ -220,12 +193,12 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             ))
 
     if dropping:
-        mesh = torus_mesh(dropping["index"] % 4, dropping["index"] // 4, dropping["z"])
+        mesh = torus_mesh(*stick_position(dropping["index"]), dropping["z"])
         figure.add_trace(go.Mesh3d(
             x=mesh[0], y=mesh[1], z=mesh[2],
             i=mesh[3], j=mesh[4], k=mesh[5],
             customdata=[dropping["index"]] * len(mesh[0]),
-            color=ring_colors[dropping["color"]],
+            color=RING_COLORS[dropping["color"]],
             opacity=0.58 if dimmed else 1,
             lighting=lighting, lightposition=lightposition, flatshading=False,
             name="Dropping ring", meta=dropping.get("id"), hoverinfo="none", showlegend=False,
@@ -239,10 +212,11 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         uirevision="board-camera",
         scene={
             "bgcolor": background,
-            "xaxis": {"range": [-1.45, 4.45], "visible": False},
-            "yaxis": {"range": [-1.45, 4.45], "visible": False},
+            "xaxis": {"range": [board_min - 0.8, board_max + 0.8], "visible": False},
+            "yaxis": {"range": [board_min - 0.8, board_max + 0.8], "visible": False},
             "zaxis": {"range": [-0.25, 5.2], "visible": False},
-            "aspectmode": "cube",
+            "aspectmode": "manual",
+            "aspectratio": {"x": 1.3, "y": 1.3, "z": 1},
             "dragmode": "orbit",
             "uirevision": "board-camera",
             "camera": {
@@ -269,26 +243,29 @@ class GameView:
             },
         )
         self.game_id = pn.pane.Markdown("")
-        self.players = pn.pane.Markdown("Red: Waiting | Black: Waiting")
-        self.tokens = pn.pane.Markdown("Red tokens: 32 | Black tokens: 32")
+        self.players = pn.pane.Markdown("Red: Waiting | Blue: Waiting")
+        self.tokens = pn.pane.Markdown("Red tokens: 32 | Blue tokens: 32")
         self.board = pn.pane.Plotly(
             board_figure([[] for _ in range(16)]),
             config={"displayModeBar": False, "scrollZoom": True},
+            # Browser restyles must not be echoed back as new animation frames.
+            link_figure=False,
             width=600, height=600,
-            styles={"flex": "0 1 600px", "--drop-ring-cursor": ring_cursor("#ff4444")},
+            styles={"flex": "0 1 600px", "--drop-ring-cursor": ring_cursor(RING_COLORS["red"])},
         )
         self._gesture_state = pn.widgets.TextInput(value="", visible=False)
+        self._selectable_sticks = pn.widgets.TextInput(value="", visible=False)
+        self._camera = None
         self._board_pressed = False
         self._board_render_pending = False
         self._gesture_state.param.watch(self.on_board_gesture_state, "value")
-        self.board.param.watch(self.on_board_hover, "hover_data")
+        self.board.param.watch(self.on_board_relayout, "relayout_data")
         self.create_button = pn.widgets.Button(name="Create Game", button_type="primary")
         self.join_id = pn.widgets.TextInput(name="Game ID")
         self.join_button = pn.widgets.Button(name="Join Game", button_type="primary")
         self.reset_button = pn.widgets.Button(name="Play Again", button_type="primary", visible=False)
         self.lobby_games = pn.Column(sizing_mode="stretch_width")
         self._lobby_game_ids = None
-        self.hovered_stick = None
         self.animation = None
         self._animation_queue = []
         self._animation_id = 0
@@ -307,12 +284,21 @@ class GameView:
             "# 4enraya3D",
             pn.FlexBox(self.board, controls, flex_wrap="wrap", sizing_mode="stretch_width"),
             self._gesture_state,
+            self._selectable_sticks,
             sizing_mode="stretch_width",
         )
         def install_gesture_tracking():
             for root_id, (layout_model, _) in self.layout._models.items():
                 board_model = self.board._models[root_id][0]
                 gesture_model = self._gesture_state._models[root_id][0]
+                selectable_model = self._selectable_sticks._models[root_id][0]
+                selectable_model.js_on_change(
+                    "value",
+                    CustomJS(
+                        args={"state": gesture_model},
+                        code="if (state._refreshHover) state._refreshHover();",
+                    ),
+                )
                 board_model.js_on_change(
                     "layout",
                     CustomJS(
@@ -327,6 +313,9 @@ class GameView:
                             "layout": layout_model,
                             "model": board_model,
                             "state": gesture_model,
+                            "selectable": selectable_model,
+                            "highlightColor": STICK_HIGHLIGHT_COLOR,
+                            "highlightLighting": STICK_HIGHLIGHT_LIGHTING,
                         },
                         code="""
                             function findView(view) {
@@ -370,6 +359,81 @@ class GameView:
                             state._gestureListenersInstalled = true;
                             let start = null;
                             let gesture = 0;
+                            let pointerVersion = 0;
+                            let hoverVersion = -1;
+                            let hovered = null;
+                            let shown = null;
+                            let updatingHover = false;
+                            let clearTimer = null;
+                            function stickIndex(point) {
+                                if (!point) return null;
+                                let index = point.curveNumber;
+                                if (!(Number.isInteger(index) && index >= 0 && index < 16)) {
+                                    index = point.customdata;
+                                    if (!Number.isInteger(index)) {
+                                        index = graph.data[point.curveNumber]?.customdata?.[point.pointNumber];
+                                    }
+                                }
+                                return Number.isInteger(index) && index >= 0 && index < 16 ? index : null;
+                            }
+                            function isSelectable(index) {
+                                return index !== null && selectable.value.split(",").includes(String(index));
+                            }
+                            async function drawHover() {
+                                if (updatingHover) return;
+                                updatingHover = true;
+                                try {
+                                    while (shown !== hovered) {
+                                        const next = hovered;
+                                        const indices = [shown, next].filter((index) => index !== null);
+                                        const colors = indices.map((index) =>
+                                            index === next ? highlightColor : model.data[index].color);
+                                        const lighting = indices.map((index) =>
+                                            index === next ? highlightLighting : model.data[index].lighting);
+                                        await Plotly.restyle(graph, {color: colors, lighting}, indices);
+                                        shown = next;
+                                    }
+                                } catch (error) {
+                                    console.error("Could not highlight stick", error);
+                                    state.value = "interactionerror";
+                                } finally {
+                                    updatingHover = false;
+                                }
+                            }
+                            function setHover(index) {
+                                hovered = isSelectable(index) ? index : null;
+                                drawHover();
+                            }
+                            state._refreshHover = () => {
+                                if (!isSelectable(hovered)) setHover(null);
+                            };
+                            graph.addEventListener("pointermove", () => { ++pointerVersion; }, true);
+                            graph.on("plotly_hover", (data) => {
+                                // Restyling can emit another hover without any pointer movement.
+                                if (start || hoverVersion === pointerVersion) return;
+                                clearTimeout(clearTimer);
+                                hoverVersion = pointerVersion;
+                                setHover(stickIndex(data.points?.[0]));
+                            });
+                            graph.on("plotly_unhover", () => {
+                                if (start) return;
+                                const version = pointerVersion;
+                                clearTimeout(clearTimer);
+                                clearTimer = setTimeout(() => {
+                                    if (pointerVersion !== version) return;
+                                    hoverVersion = version;
+                                    setHover(stickIndex(graph._hoverdata?.[0]));
+                                }, 60);
+                            });
+                            graph.on("plotly_afterplot", () => {
+                                requestAnimationFrame(() => {
+                                    if (!updatingHover && hovered !== null &&
+                                        graph.data[hovered]?.color !== highlightColor) {
+                                        shown = null;
+                                        drawHover();
+                                    }
+                                });
+                            });
                             state._preserveCamera = () => {
                                 const camera = graph._fullLayout?.scene?._scene?.getCamera();
                                 if (camera && model.layout.scene) {
@@ -389,6 +453,8 @@ class GameView:
                             graph.on("plotly_relayouting", rememberCamera);
                             graph.on("plotly_relayout", rememberCamera);
                             state._animateDrop = async (id, level) => {
+                                if (id <= (state._lastAnimationId || 0)) return;
+                                state._lastAnimationId = id;
                                 state._animationId = id;
                                 const deadline = performance.now() + 10000;
                                 let traceIndex;
@@ -430,11 +496,8 @@ class GameView:
                             };
                             graph.addEventListener("pointerdown", (event) => {
                                 if (event.button !== 0) return;
-                                const point = graph._hoverdata?.[0];
-                                let index = point?.curveNumber;
-                                if (!(Number.isInteger(index) && index >= 0 && index < 16)) {
-                                    index = point?.customdata;
-                                }
+                                const target = stickIndex(graph._hoverdata?.[0]);
+                                const index = isSelectable(target) ? target : null;
                                 start = {x: event.clientX, y: event.clientY, index, dragged: false};
                                 ++gesture;
                                 state.value = `pressed-${gesture}`;
@@ -511,29 +574,10 @@ class GameView:
             if parts[0] == "animationerror":
                 self.status.object = "Could not animate the ring drop."
 
-    def on_board_hover(self, event):
-        if self._board_pressed:
-            return
-        points = (event.new or {}).get("points", [])
-        index = stick_index_from_points(points)
-        room = service.rooms.get(self.player.game_id)
-        if (
-            room is None or self.player.color is None
-            or not isinstance(index, int)
-            or not room.game.is_valid_move(index, self.player.color)
-        ):
-            index = None
-        if index == self.hovered_stick:
-            return
-        base_color = self._stick_color(room)
-        update_stick_highlight(self.board.object, index, base_color)
-        self.hovered_stick = index
-
-    @staticmethod
-    def _stick_color(room):
-        if room and room.game.state == GameState.PLAYING:
-            return "#a97648"
-        return "#705c47"
+    def on_board_relayout(self, event):
+        camera = (event.new or {}).get("scene.camera")
+        if camera:
+            self._camera = camera
 
     def play_move(self, index):
         room = service.rooms.get(self.player.game_id)
@@ -545,7 +589,6 @@ class GameView:
         except ValueError as error:
             self.status.object = str(error)
             return
-        self.hovered_stick = None
         self.refresh()
 
     def refresh_lobby(self):
@@ -579,21 +622,21 @@ class GameView:
             self.animation = None
             self._animation_queue.clear()
             self._displayed_board = None
-            self.hovered_stick = None
+            self._selectable_sticks.value = ""
             self.board.styles = {
                 **self.board.styles,
-                "--drop-ring-cursor": ring_cursor("#ff4444"),
+                "--drop-ring-cursor": ring_cursor(RING_COLORS["red"]),
             }
             self.status.object = self.player.message
             self.game_id.object = ""
-            self.players.object = "Red: Waiting | Black: Waiting"
-            self.tokens.object = "Red tokens: 32 | Black tokens: 32"
+            self.players.object = "Red: Waiting | Blue: Waiting"
+            self.tokens.object = "Red tokens: 32 | Blue tokens: 32"
             self.status.styles = {
                 **self.status.styles,
                 "background": "#202237",
                 "color": "#f0f1f8",
             }
-            self.board.object = board_figure([[] for _ in range(16)], hover_index=self.hovered_stick)
+            self.board.object = board_figure([[] for _ in range(16)])
             self.reset_button.visible = False
             return
 
@@ -622,16 +665,18 @@ class GameView:
             self.animation["id"] = self._animation_id
             animation_started = True
         is_my_turn = game.state == GameState.PLAYING and game.get_current_player() == self.player.color
-        if not is_my_turn:
-            self.hovered_stick = None
+        self._selectable_sticks.value = ",".join(
+            str(index) for index in range(16)
+            if is_my_turn and game.is_valid_move(index, self.player.color)
+        )
         self.game_id.object = f"**Game ID:** `{game.game_id}`"
         self.players.object = (
             f"Red: {'You' if self.player.color == 'red' else 'Opponent'} | "
-            f"Black: {'You' if self.player.color == 'black' else 'Opponent'}"
+            f"Blue: {'You' if self.player.color == 'black' else 'Opponent'}"
         )
         self.tokens.object = (
             f"Red tokens: {game.get_tokens_remaining('red')} | "
-            f"Black tokens: {game.get_tokens_remaining('black')}"
+            f"Blue tokens: {game.get_tokens_remaining('black')}"
         )
         if game.state == GameState.WAITING:
             self.status.object = "Waiting for opponent. Share the game ID."
@@ -644,7 +689,7 @@ class GameView:
             )
             status_color = "#202237"
         else:
-            current_color = game.get_current_player().upper()
+            current_color = "RED" if game.get_current_player() == "red" else "BLUE"
             self.status.object = (
                 f"## YOUR TURN — {current_color}" if is_my_turn
                 else f"**OPPONENT'S TURN — {current_color}**"
@@ -660,7 +705,7 @@ class GameView:
             self._board_render_pending = True
             return
         self._board_render_pending = False
-        cursor_color = "#ff4444" if game.get_current_player() == "red" else "#3c424b"
+        cursor_color = RING_COLORS[game.get_current_player()]
         self.board.styles = {
             **self.board.styles,
             "--drop-ring-cursor": ring_cursor(cursor_color),
@@ -677,10 +722,10 @@ class GameView:
                 "color": self.animation["color"],
                 "z": 4.8,
             }
-        camera = self.board.object.layout.scene.camera.to_plotly_json()
+        camera = self._camera or self.board.object.layout.scene.camera.to_plotly_json()
         figure = board_figure(
             board_state, is_my_turn=is_my_turn,
-            hover_index=self.hovered_stick, dropping=dropping,
+            dropping=dropping,
         )
         figure.update_layout(scene_camera=camera)
         self.board.object = figure

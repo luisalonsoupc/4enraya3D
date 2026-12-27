@@ -5,8 +5,7 @@ from unittest.mock import patch
 import plotly.graph_objects as go
 
 from app import (
-    GameView, board_figure, ring_cursor, stick_index_from_point,
-    stick_index_from_points, update_stick_highlight,
+    GameView, RING_COLORS, board_figure, ring_cursor,
 )
 from game_logic import Game, GameState
 
@@ -41,49 +40,45 @@ class BoardViewTest(unittest.TestCase):
         )
         self.assertAlmostEqual(active.data[0].lighting.specular, 0.06)
         self.assertGreater(active.data[0].lighting.roughness, 0.9)
-        self.assertNotEqual(ring_cursor("#ff4444"), ring_cursor("#3c424b"))
+        self.assertNotEqual(ring_cursor(RING_COLORS["red"]), ring_cursor(RING_COLORS["black"]))
 
-    def test_hover_highlight_does_not_change_camera_or_stick_geometry(self):
-        figure = board_figure([[] for _ in range(16)])
-        camera = figure.layout.scene.camera.to_plotly_json()
-        stick_coordinates = tuple(figure.data[4].x), tuple(figure.data[4].y), tuple(figure.data[4].z)
+    def test_board_spacing_and_thicker_blue_rings(self):
+        board = [[] for _ in range(16)]
+        board[9].append("black")
+        figure = board_figure(board, dropping={"index": 9, "color": "black", "z": 4.8})
+        center = lambda values: (min(values) + max(values)) / 2
+        self.assertAlmostEqual(center(figure.data[1].x) - center(figure.data[0].x), 1.5)
+        self.assertAlmostEqual(center(figure.data[4].y) - center(figure.data[0].y), 1.5)
+        for ring in figure.data[-2:]:
+            self.assertEqual(ring.color, RING_COLORS["black"])
+            self.assertAlmostEqual(center(ring.x), center(figure.data[9].x))
+            self.assertAlmostEqual(center(ring.y), center(figure.data[9].y))
+            self.assertGreater(max(ring.z) - min(ring.z), 0.18)
+            self.assertGreater(max(ring.x) - min(ring.x), 0.8)
 
-        update_stick_highlight(figure, 4, "#a97648")
-        self.assertEqual(figure.data[4].color, "#39ff88")
-        self.assertEqual(figure.data[4].lighting.fresnel, 1)
-        self.assertEqual(
-            [trace.color for trace in figure.data[:16]].count("#39ff88"), 1
-        )
-        update_stick_highlight(figure, 7, "#a97648")
-        self.assertEqual(figure.data[4].color, "#a97648")
-        self.assertEqual(figure.data[7].color, "#39ff88")
-        self.assertEqual(
-            [trace.color for trace in figure.data[:16]].count("#39ff88"), 1
-        )
-        update_stick_highlight(figure, None, "#a97648")
+    def test_browser_restyle_is_not_echoed_back_to_figure(self):
+        view = GameView()
+        with patch.object(view.board.object, "plotly_restyle") as restyle:
+            view.board.restyle_data = [{"z": [[4.5, 4.6]]}, [0]]
+            restyle.assert_not_called()
 
-        self.assertEqual(figure.data[4].color, "#a97648")
-        self.assertEqual(figure.data[4].lighting.fresnel, 0)
-        self.assertNotIn("#39ff88", [trace.color for trace in figure.data[:16]])
-        self.assertEqual(figure.layout.scene.camera.to_plotly_json(), camera)
-        self.assertEqual(
-            (tuple(figure.data[4].x), tuple(figure.data[4].y), tuple(figure.data[4].z)),
-            stick_coordinates,
-        )
-
-    def test_stick_selection_uses_stable_identity_or_nearby_hit_coordinates(self):
-        self.assertEqual(stick_index_from_point({"customdata": 6, "curveNumber": 19}), 6)
-        self.assertEqual(stick_index_from_point({"curveNumber": 7}), 7)
-        self.assertEqual(stick_index_from_point({"curveNumber": 20, "customdata": 9}), 9)
-        self.assertIsNone(stick_index_from_point({"curveNumber": 20, "x": 1.2, "y": 2.1}))
-        self.assertEqual(
-            stick_index_from_points([
-                {"curveNumber": 20},
-                {"curveNumber": 3},
-                {"curveNumber": 7},
-            ]),
-            3,
-        )
+    def test_selectable_sticks_and_blue_turn_label_follow_game_state(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        game.board[0] = ["red", "black", "red", "black"]
+        view.player.game_id = "game"
+        view.player.color = "red"
+        with patch("app.service.rooms", {"game": SimpleNamespace(game=game, winner=None)}):
+            view.refresh()
+            self.assertNotIn("0", view._selectable_sticks.value.split(","))
+            self.assertIn("1", view._selectable_sticks.value.split(","))
+            game.current_player_color = "black"
+            view.refresh()
+            self.assertEqual(view._selectable_sticks.value, "")
+            self.assertIn("BLUE", view.status.object)
+            self.assertIn("Blue", view.tokens.object)
 
     def test_board_gesture_selects_only_valid_stick_indices(self):
         view = GameView.__new__(GameView)
