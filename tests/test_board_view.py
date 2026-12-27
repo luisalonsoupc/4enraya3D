@@ -110,6 +110,7 @@ class BoardViewTest(unittest.TestCase):
             for color in RING_COLORS:
                 trace = next(trace for trace in figure.data if trace.color == RING_COLORS[color])
                 self.assertEqual(len(trace.x), 32 * 240)
+                self.assertEqual(trace.opacity, 1)
                 actual = {
                     (trace.customdata[start], round(sum(trace.z[start:start + 240]) / 240, 2))
                     for start in range(0, len(trace.x), 240)
@@ -120,6 +121,12 @@ class BoardViewTest(unittest.TestCase):
                     for level, token in enumerate(stick) if token == color
                 }
                 self.assertEqual(actual, expected)
+
+            dropping = board_figure(
+                board, is_my_turn=is_my_turn,
+                dropping={"index": 0, "color": "red", "z": 4.8},
+            )
+            self.assertEqual(dropping.data[-1].opacity, 1)
 
     def test_browser_restyle_is_not_echoed_back_to_figure(self):
         view = GameView()
@@ -187,6 +194,7 @@ class BoardViewTest(unittest.TestCase):
             self.assertFalse(blue.play_move(3))
             self.assertTrue(blue.status.visible)
             self.assertIn("not valid", blue.status.object)
+            self.assertEqual(blue.status.styles["order"], "1")
             service.move(red.player, 3)
             for view in (red, blue):
                 self.assertIn('aria-label="RED: 31 tokens remaining"', view.tokens.object)

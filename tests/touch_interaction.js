@@ -3,7 +3,7 @@ const {readFileSync} = require("node:fs");
 
 const code = JSON.parse(readFileSync(0, "utf8"));
 
-function createBoard() {
+function createBoard(winning = false) {
     const graphEvents = {};
     const windowEvents = {};
     const plotlyEvents = {};
@@ -17,19 +17,26 @@ function createBoard() {
         color: "#a97648", lighting: {ambient: 0.48}, lightposition: {},
         vertexcolor: ["#a97648", "#bd8250"],
     }));
+    if (winning) traces.push({name: "Winning ring", meta: "red", color: "#ff4444"});
+    let camera = {eye: {x: 1, y: 1, z: 1}};
     const graph = {
         data: structuredClone(traces), isConnected: true,
+        layout: {scene: {camera: structuredClone(camera)}},
+        _fullLayout: {scene: {_scene: {getCamera: () => structuredClone(camera)}}},
         addEventListener: register(graphEvents),
         on: register(plotlyEvents),
     };
     const state = {value: ""};
     const selectable = {value: Array.from({length: 16}, (_, i) => i).join(",")};
-    const model = {id: "board", data: traces};
+    const model = {id: "board", data: traces, layout: {scene: {}}};
     const layout = {id: "layout"};
     const view = {model, shadow_el: {querySelector: () => graph}};
     let now = 0;
+    const frames = [];
+    const restyles = [];
     const plotly = {
         restyle: async (target, updates, indices) => {
+            restyles.push({updates, indices});
             indices.forEach((index, i) => {
                 if (updates.color) target.data[index].color = updates.color[i];
                 if (updates.lighting) target.data[index].lighting = updates.lighting[i];
@@ -39,11 +46,11 @@ function createBoard() {
     };
     const args = {
         layout, model, state, selectable, boardInfo: {}, ringTemplate: {},
-        ringColors: {}, stickSpacing: 1.5, highlightColor: "#39ff88",
+        ringColors: {red: "#ff4444"}, stickSpacing: 1.5, highlightColor: "#39ff88",
         highlightLighting: {ambient: 1}, glowMin: 0.3, glowMax: 0.88,
         Bokeh: {index: {layout: view}}, Plotly: plotly,
         window: {addEventListener: register(windowEvents)},
-        requestAnimationFrame: () => {},
+        requestAnimationFrame: (callback) => frames.push(callback),
         performance: {now: () => now},
     };
     new Function(...Object.keys(args), code)(...Object.values(args));
@@ -56,11 +63,14 @@ function createBoard() {
         for (let i = 0; i < 5; i++) await Promise.resolve();
     };
     return {
-        graph, state, selectable, previews, event, flush,
+        graph, model, state, selectable, previews, restyles, event, flush,
         down: (e) => emit(graphEvents, "pointerdown", e),
         move: (e) => emit(windowEvents, "pointermove", e),
         up: (e) => emit(windowEvents, "pointerup", e),
         cancel: (e) => emit(windowEvents, "pointercancel", e),
+        touchEnd: (remaining = 0) => emit(windowEvents, "touchend", {touches: Array(remaining)}),
+        camera: (value) => { camera = value; },
+        frame: () => frames.shift()(now),
         hover: (index) => emit(plotlyEvents, "plotly_hover", {points: [{curveNumber: index}]}),
         mouseMove: (e) => emit(graphEvents, "pointermove", e),
         click: (index) => emit(plotlyEvents, "plotly_click", {points: [{curveNumber: index}]}),
@@ -74,17 +84,43 @@ async function tap(board, index) {
     const event = board.event();
     board.down(event);
     board.up(event);
+    board.touchEnd();
     board.click(index);
     await board.flush();
 }
 
 async function main() {
     {
+        const board = createBoard(true);
+        const event = board.event();
+        board.down(event);
+        board.cancel(event);
+        assert.match(board.state.value, /^pressed-/);
+        board.down(board.event(2));
+        board.touchEnd(1);
+        assert.match(board.state.value, /^pressed-/);
+        const camera = {eye: {x: -2, y: 1, z: 0.5}};
+        board.camera(camera);
+        board.advance(200);
+        board.frame();
+        await board.flush();
+        assert.equal(board.restyles.length, 0);
+        board.touchEnd();
+        assert.match(board.state.value, /^released-/);
+        assert.deepEqual(board.graph.layout.scene.camera, camera);
+        assert.deepEqual(board.model.relayout_data["scene.camera"], camera);
+        board.advance(200);
+        board.frame();
+        await board.flush();
+        assert.equal(board.restyles.length, 1);
+    }
+    {
         const board = createBoard();
         board.down(board.event());
         board.advance(300);
         board.move(board.event(1, "touch", 111, 100));
         board.up(board.event(1, "touch", 111, 100));
+        board.touchEnd();
         board.click(4);
         await board.flush();
         assert.deepEqual(board.green(), [4]);
@@ -113,6 +149,7 @@ async function main() {
         board.down(event);
         board.move(board.event(1, "touch", 130, 100));
         board.up(event);
+        board.touchEnd();
         board.click(4);
         await board.flush();
         assert.deepEqual(board.green(), [4]);
@@ -121,11 +158,13 @@ async function main() {
         board.down(event);
         board.advance(601);
         board.up(board.event());
+        board.touchEnd();
         board.click(4);
         assert.equal(board.previews.length, 0);
 
         board.down(event);
         board.cancel(event);
+        board.touchEnd();
         board.click(4);
         assert.equal(board.previews.length, 0);
 
@@ -133,6 +172,7 @@ async function main() {
         board.down(board.event(2));
         board.up(board.event(2));
         board.up(event);
+        board.touchEnd();
         board.click(4);
         assert.equal(board.previews.length, 0);
     }
@@ -153,6 +193,7 @@ async function main() {
         const event = board.event();
         board.down(event);
         board.up(event);
+        board.touchEnd();
         board.clickPoint({curveNumber: 16, pointNumber: 0});
         await board.flush();
         assert.deepEqual(board.green(), [6]);

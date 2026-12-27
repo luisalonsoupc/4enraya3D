@@ -24,21 +24,33 @@ RING_COLORS = {"red": "#ff4444", "black": "#2787ff"}
 STICK_HIGHLIGHT_COLOR = "#39ff88"
 BUTTON_STYLE = "button.bk-btn {font-size: 17px; font-weight: 700; border-radius: 10px;}"
 TOKEN_STYLE = """
-.token-grid {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;}
-@media (orientation: portrait) {
-    .token-grid {grid-template-columns: repeat(16, minmax(0, 1fr));}
+.token-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--token-columns, 4), minmax(0, 1fr));
+    gap: 4px;
 }
 """
 CONTROLS_STYLE = """
 :host {
     --controls-basis: 164px;
+    --token-columns: 4;
     --card-padding: 12px 8px;
     --card-font-size: 13px;
     --card-letter-spacing: .02em;
 }
+@container (max-width: 743px) {
+    :host { --token-columns: 6; }
+}
+@container (max-width: 646px) {
+    :host { --token-columns: 8; }
+}
+@container (max-width: 564px) {
+    :host { --controls-basis: 100%; --token-columns: 16; }
+}
 @media (orientation: portrait) {
     :host {
         --controls-basis: 100%;
+        --token-columns: 16;
         --card-padding: 14px 18px;
         --card-font-size: 16px;
         --card-letter-spacing: .04em;
@@ -305,7 +317,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
                 i=i_faces, j=j_faces, k=k_faces,
                 customdata=customdata,
                 color=marker_color,
-                opacity=0.58 if dimmed else 1,
+                opacity=1,
                 lighting=lighting, lightposition=lightposition, flatshading=False,
                 hoverinfo="none", showlegend=False,
             ))
@@ -334,7 +346,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
             i=mesh[3], j=mesh[4], k=mesh[5],
             customdata=[dropping["index"]] * len(mesh[0]),
             color=RING_COLORS[dropping["color"]],
-            opacity=0.58 if dimmed else 1,
+            opacity=1,
             lighting=lighting, lightposition=lightposition, flatshading=False,
             name="Dropping ring", meta=dropping.get("id"), hoverinfo="none", showlegend=False,
         ))
@@ -380,7 +392,7 @@ class GameView:
         )
         self.identity = pn.pane.HTML("", sizing_mode="stretch_width")
         self.turn = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.game_id = pn.pane.Markdown("")
+        self.game_id = pn.pane.Markdown("", styles={"order": "1"})
         self.tokens = pn.pane.HTML("", sizing_mode="stretch_width", stylesheets=[TOKEN_STYLE])
         self.lobby_notice = pn.pane.Markdown("", visible=False)
         self.board = pn.pane.Plotly(
@@ -430,7 +442,10 @@ class GameView:
         controls = pn.Column(
             self.identity, self.turn, self.status, self.game_id, self.tokens, self.reset_button,
             sizing_mode="stretch_width", stylesheets=[CONTROLS_STYLE],
-            styles={"flex": "0 1 var(--controls-basis)", "padding": "8px", "min-width": "0"},
+            styles={
+                "flex": "0 1 var(--controls-basis)", "padding": "8px",
+                "min-width": "0", "max-width": "600px",
+            },
         )
         lobby_card = pn.Column(
             self.create_button,
@@ -450,6 +465,7 @@ class GameView:
         )
         self.game_screen = pn.FlexBox(
             board_area, controls, flex_wrap="wrap", sizing_mode="stretch_width", visible=False,
+            styles={"container-type": "inline-size"},
         )
         self.layout = pn.Column(
             "# 4enraya3D",
@@ -542,6 +558,8 @@ class GameView:
                             }
                             state._gestureListenersInstalled = true;
                             let start = null;
+                            let touchActive = false;
+                            let cancelledTouchGesture = null;
                             let gesture = 0;
                             let pointerVersion = 0;
                             let hoverVersion = -1;
@@ -562,7 +580,7 @@ class GameView:
                                     glowRunning = false;
                                     return;
                                 }
-                                if (!start && now - lastGlowFrame >= 100) {
+                                if (!start && !touchActive && now - lastGlowFrame >= 100) {
                                     lastGlowFrame = now;
                                     const pulse = (1 - Math.cos(now * 2 * Math.PI / 1600)) / 2;
                                     const whiteMix = glowMin + (glowMax - glowMin) * pulse;
@@ -678,11 +696,12 @@ class GameView:
                                 });
                             });
                             startWinningGlow();
-                            state._preserveCamera = () => {
+                            state._preserveCamera = (report = false) => {
                                 const camera = graph._fullLayout?.scene?._scene?.getCamera();
                                 if (camera && model.layout.scene) {
                                     graph.layout.scene.camera = structuredClone(camera);
                                     model.layout.scene.camera = structuredClone(camera);
+                                    if (report) model.relayout_data = {"scene.camera": structuredClone(camera)};
                                 }
                             };
                             function rememberCamera(data) {
@@ -746,9 +765,9 @@ class GameView:
                                             traceIndex = graph.data?.findIndex((trace) =>
                                                 trace.name === "Preview ring" && trace.meta === drop.gesture);
                                         }
-                                        if (!(traceIndex >= 0) || start) {
+                                        if (!(traceIndex >= 0) || start || touchActive) {
                                             previous = now;
-                                            if (now > deadline && !start) {
+                                            if (now > deadline && !start && !touchActive) {
                                                 throw new Error("Ring animation did not become available");
                                             }
                                             await new Promise(requestAnimationFrame);
@@ -860,6 +879,7 @@ class GameView:
                             };
                             graph.addEventListener("pointerdown", (event) => {
                                 if (event.button !== 0) return;
+                                if (!start && touchActive) return;
                                 if (start) {
                                     if (event.pointerId !== start.pointerId) start.dragged = true;
                                     pendingTouch = null;
@@ -868,7 +888,10 @@ class GameView:
                                 pendingTouch = null;
                                 if (event.pointerType === "touch" && pointerMode !== "touch") setHover(null);
                                 pointerMode = event.pointerType === "touch" ? "touch" : "mouse";
-                                if (pointerMode === "touch") clearTimeout(clearTimer);
+                                if (pointerMode === "touch") {
+                                    touchActive = true;
+                                    clearTimeout(clearTimer);
+                                }
                                 const target = pointerMode === "mouse" ? stickIndex(graph._hoverdata?.[0]) : null;
                                 const index = isSelectable(target) ? target : null;
                                 start = {
@@ -891,6 +914,7 @@ class GameView:
                                         if (!start.dragged && event.timeStamp - start.time <= 600) {
                                             pendingTouch = {gesture};
                                         }
+                                        state._preserveCamera(true);
                                         state.value = `released-${gesture}`;
                                         start = null;
                                         return;
@@ -912,11 +936,23 @@ class GameView:
                             }, true);
                             window.addEventListener("pointercancel", (event) => {
                                 if (start && event.pointerId === start.pointerId) {
-                                    state.value = `released-${gesture}`;
+                                    if (start.touch) cancelledTouchGesture = gesture;
+                                    else state.value = `released-${gesture}`;
                                     start = null;
                                 }
                                 pendingTouch = null;
                             }, true);
+                            function endTouch(event) {
+                                if (!touchActive || event.touches?.length) return;
+                                state._preserveCamera(true);
+                                touchActive = false;
+                                if (cancelledTouchGesture !== null) {
+                                    state.value = `released-${cancelledTouchGesture}`;
+                                    cancelledTouchGesture = null;
+                                }
+                            }
+                            window.addEventListener("touchend", endTouch, true);
+                            window.addEventListener("touchcancel", endTouch, true);
                             graph.on("plotly_click", (data) => {
                                 const touch = pendingTouch;
                                 pendingTouch = null;
@@ -958,6 +994,8 @@ class GameView:
 
     def show_error(self, message):
         target = self.lobby_notice if self.lobby_screen.visible else self.status
+        if target is self.status:
+            target.styles = {**target.styles, "order": "1"}
         target.object = message
         target.visible = True
 
@@ -1190,6 +1228,7 @@ class GameView:
             **self.status.styles,
             "background": status_color,
             "color": "#ffffff",
+            "order": "1" if game.state == GameState.WAITING else "0",
         }
         self.reset_button.visible = game.state == GameState.FINISHED
         if self._board_pressed:
