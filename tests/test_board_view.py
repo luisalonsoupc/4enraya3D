@@ -32,6 +32,7 @@ class BoardViewTest(unittest.TestCase):
         self.assertNotEqual(active.layout.scene.bgcolor, inactive.layout.scene.bgcolor)
         self.assertEqual(active.layout.hovermode, "closest")
         self.assertEqual(active.layout.scene.dragmode, "orbit")
+        self.assertAlmostEqual(active.layout.scene.camera.center.z, -0.23)
         self.assertEqual(active.layout.scene.xaxis.range, active.layout.scene.yaxis.range)
         board_trace = next(trace for trace in active.data if trace.name == "Board")
         self.assertAlmostEqual(max(board_trace.x) - min(board_trace.x), max(board_trace.y) - min(board_trace.y))
@@ -76,7 +77,8 @@ class BoardViewTest(unittest.TestCase):
             self.assertNotIn("0", view._selectable_sticks.value.split(","))
             self.assertIn("1", view._selectable_sticks.value.split(","))
             self.assertIn("Your color: <strong>RED</strong>", view.identity.object)
-            self.assertIn(RING_COLORS["red"], view.identity.object)
+            self.assertIn(f'background:{RING_COLORS["red"]}', view.identity.object)
+            self.assertIn("color:#10111d", view.identity.object)
             game.current_player_color = "black"
             view.refresh()
             self.assertEqual(view._selectable_sticks.value, "")
@@ -85,7 +87,8 @@ class BoardViewTest(unittest.TestCase):
             view.player.color = "black"
             view.refresh()
             self.assertIn("Your color: <strong>BLUE</strong>", view.identity.object)
-            self.assertIn(RING_COLORS["black"], view.identity.object)
+            self.assertIn(f'background:{RING_COLORS["black"]}', view.identity.object)
+            self.assertIn("color:#10111d", view.identity.object)
 
     def test_board_gesture_selects_only_valid_stick_indices(self):
         view = GameView.__new__(GameView)
@@ -234,6 +237,48 @@ class BoardViewTest(unittest.TestCase):
             - sum(low.data[-1].z) / len(low.data[-1].z),
             1,
         )
+
+    def test_winning_rings_glow_in_both_views_after_drop_and_clear_on_reset(self):
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        game.board[0] = ["black"] * 3
+        game.board[1] = ["red"]
+        room = Room(game)
+        views = [GameView(), GameView()]
+        for view, color in zip(views, ("red", "black")):
+            view.player.game_id = "game"
+            view.player.color = color
+        with patch("app.service.rooms", {"game": room}):
+            for view in views:
+                view.refresh()
+            game.board[0].append("black")
+            room.last_move = (0, "black", 3)
+            room.winner = "black"
+            game.state = GameState.FINISHED
+            for view in views:
+                view.refresh()
+                self.assertEqual(view.board.object.data[-1].name, "Dropping ring")
+                self.assertNotIn("Winning ring glow", [trace.name for trace in view.board.object.data])
+                view.finish_animation(view.animation["id"])
+                traces = view.board.object.data
+                glows = [trace for trace in traces if trace.name == "Winning ring glow"]
+                self.assertEqual(len(glows), 4)
+                self.assertTrue(all(trace.color == RING_COLORS["black"] for trace in glows))
+                self.assertNotIn("Winning ring outline", [trace.name for trace in traces])
+                winning = [trace for trace in traces if trace.name == "Winning ring"]
+                self.assertEqual(len(winning), 4)
+                self.assertTrue(all(trace.color == RING_COLORS["black"] and trace.opacity == 1 for trace in winning))
+                self.assertEqual(
+                    {round(sum(trace.z) / len(trace.z), 2) for trace in winning},
+                    {0.45, 1.45, 2.45, 3.45},
+                )
+            game.reset()
+            room.winner = None
+            room.last_move = None
+            for view in views:
+                view.refresh()
+                self.assertNotIn("Winning ring glow", [trace.name for trace in view.board.object.data])
 
 
 if __name__ == "__main__":

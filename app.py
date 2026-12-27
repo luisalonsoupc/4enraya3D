@@ -21,6 +21,13 @@ service = GameService()
 STICK_SPACING = 1.5
 RING_COLORS = {"red": "#ff4444", "black": "#2787ff"}
 STICK_HIGHLIGHT_COLOR = "#39ff88"
+WINNING_RING_LIGHTING = {
+    "ambient": 1,
+    "diffuse": 0.4,
+    "specular": 1,
+    "roughness": 0.25,
+    "fresnel": 1,
+}
 STICK_LIGHTING = {
     "ambient": 0.48,
     "diffuse": 0.68,
@@ -50,7 +57,7 @@ def stick_position(index):
     return (index % 4 * STICK_SPACING, index // 4 * STICK_SPACING)
 
 
-def torus_mesh(center_x, center_y, center_z):
+def torus_mesh(center_x, center_y, center_z, tube_radius=0.10):
     x_points, y_points, z_points = [], [], []
     i_faces, j_faces, k_faces = [], [], []
     around_steps, tube_steps = 24, 10
@@ -58,10 +65,10 @@ def torus_mesh(center_x, center_y, center_z):
         angle = 2 * pi * around / around_steps
         for tube in range(tube_steps):
             tube_angle = 2 * pi * tube / tube_steps
-            radius = 0.31 + 0.10 * cos(tube_angle)
+            radius = 0.31 + tube_radius * cos(tube_angle)
             x_points.append(center_x + radius * cos(angle))
             y_points.append(center_y + radius * sin(angle))
-            z_points.append(center_z + 0.10 * sin(tube_angle))
+            z_points.append(center_z + tube_radius * sin(tube_angle))
     for around in range(around_steps):
         for tube in range(tube_steps):
             first = around * tube_steps + tube
@@ -77,7 +84,7 @@ def torus_mesh(center_x, center_y, center_z):
 RING_TEMPLATE = dict(zip(("x", "y", "z", "i", "j", "k"), torus_mesh(0, 0, 0)))
 
 
-def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
+def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winning_positions=None):
     figure = go.Figure()
     dimmed = not is_my_turn
     stick_color = "#705c47" if dimmed else "#a97648"
@@ -169,13 +176,14 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         name="Soft stick shadows", hoverinfo="skip", showlegend=False,
     ))
 
+    winning_positions = winning_positions or set()
     for color, marker_color in RING_COLORS.items():
         x_points, y_points, z_points, customdata = [], [], [], []
         i_faces, j_faces, k_faces = [], [], []
 
         for index, stick in enumerate(board):
             for level, token in enumerate(stick):
-                if token != color:
+                if token != color or (index % 4, index // 4, level) in winning_positions:
                     continue
                 mesh = torus_mesh(*stick_position(index), level + 0.45)
                 offset = len(x_points)
@@ -195,6 +203,26 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
                 opacity=0.58 if dimmed else 1,
                 lighting=lighting, lightposition=lightposition, flatshading=False,
                 hoverinfo="none", showlegend=False,
+            ))
+
+    winning_rings = [
+        (index, level, token)
+        for index, stick in enumerate(board)
+        for level, token in enumerate(stick)
+        if (index % 4, index // 4, level) in winning_positions
+    ]
+    for index, level, color in winning_rings:
+        for tube_radius, ring_color, opacity, name in (
+            (0.15, RING_COLORS[color], 0.20, "Winning ring glow"),
+            (0.10, RING_COLORS[color], 1, "Winning ring"),
+        ):
+            mesh = torus_mesh(*stick_position(index), level + 0.45, tube_radius)
+            figure.add_trace(go.Mesh3d(
+                x=mesh[0], y=mesh[1], z=mesh[2],
+                i=mesh[3], j=mesh[4], k=mesh[5],
+                color=ring_color, opacity=opacity,
+                lighting=WINNING_RING_LIGHTING, lightposition=lightposition,
+                name=name, hoverinfo="skip", showlegend=False,
             ))
 
     if dropping:
@@ -227,6 +255,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             "camera": {
                 "eye": {"x": 1.55, "y": 1.55, "z": 1.45},
                 "up": {"x": 0, "y": 0, "z": 1},
+                "center": {"x": 0, "y": 0, "z": -0.23},
             },
         },
     )
@@ -384,6 +413,35 @@ class GameView:
                             let clearTimer = null;
                             let movePending = false;
                             let pendingGesture = null;
+                            let glowRunning = false;
+                            let lastGlowFrame = 0;
+                            async function pulseWinningRings(now) {
+                                const indices = (graph.data || []).flatMap((trace, index) =>
+                                    trace.name === "Winning ring glow" ? [index] : []);
+                                if (!graph.isConnected || !indices.length) {
+                                    glowRunning = false;
+                                    return;
+                                }
+                                if (!start && now - lastGlowFrame >= 100) {
+                                    lastGlowFrame = now;
+                                    const pulse = (1 - Math.cos(now * 2 * Math.PI / 1600)) / 2;
+                                    try {
+                                        await Plotly.restyle(graph, {opacity: 0.15 + 0.45 * pulse}, indices);
+                                    } catch (error) {
+                                        console.error("Could not animate winning rings", error);
+                                        glowRunning = false;
+                                        state.value = "glowerror";
+                                        return;
+                                    }
+                                }
+                                requestAnimationFrame(pulseWinningRings);
+                            }
+                            function startWinningGlow() {
+                                if (!glowRunning && graph.data?.some((trace) => trace.name === "Winning ring glow")) {
+                                    glowRunning = true;
+                                    requestAnimationFrame(pulseWinningRings);
+                                }
+                            }
                             function stickIndex(point) {
                                 if (!point) return null;
                                 let index = point.curveNumber;
@@ -448,6 +506,7 @@ class GameView:
                                 }, 60);
                             });
                             graph.on("plotly_afterplot", () => {
+                                startWinningGlow();
                                 requestAnimationFrame(() => {
                                     if (!updatingHover && hovered !== null &&
                                         graph.data[hovered]?.color !== highlightColor) {
@@ -455,6 +514,7 @@ class GameView:
                                         drawHover();
                                     }
                                 });
+                                startWinningGlow();
                             });
                             state._preserveCamera = () => {
                                 const camera = graph._fullLayout?.scene?._scene?.getCamera();
@@ -676,6 +736,8 @@ class GameView:
             self.status.object = "Could not initialize board interaction. Reload the page."
         elif parts[0] == "moveerror":
             self.status.object = "Could not start or confirm the ring drop."
+        elif parts[0] == "glowerror":
+            self.status.object = "Could not animate the winning rings."
         elif len(parts) == 2 and parts[0] == "pressed":
             self._board_pressed = True
         elif len(parts) == 2 and parts[0] == "released":
@@ -814,8 +876,8 @@ class GameView:
         player_name = "RED" if self.player.color == "red" else "BLUE"
         player_color = RING_COLORS[self.player.color]
         self.identity.object = (
-            '<div style="background:#202237;color:white;padding:10px;'
-            f'border-left:12px solid {player_color};border-radius:6px;font-size:1.15em">'
+            f'<div style="background:{player_color};color:#10111d;padding:10px;'
+            'border-radius:6px;font-size:1.15em">'
             f'Your color: <strong>{player_name}</strong></div>'
         )
         self.players.object = (
@@ -874,6 +936,10 @@ class GameView:
         figure = board_figure(
             board_state, is_my_turn=is_my_turn,
             dropping=dropping,
+            winning_positions=(
+                game.winning_positions(room.winner)
+                if room.winner in RING_COLORS and not self.animation else None
+            ),
         )
         figure.update_layout(scene_camera=camera)
         self.board.object = figure

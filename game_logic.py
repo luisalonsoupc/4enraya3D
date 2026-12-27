@@ -80,18 +80,11 @@ class Game:
     
     def check_winner(self):
         for color in ['red', 'black']:
-            if self._check_color_winner(color):
+            if self.winning_positions(color):
                 return color
         return None
-    
-    def _check_color_winner(self, color):
-        positions = self._get_color_positions(color)
-        
-        if self._check_line_in_positions(positions, 4):
-            return True
-        return False
-    
-    def _get_color_positions(self, color):
+
+    def winning_positions(self, color):
         positions = set()
         for stick_idx, tokens in enumerate(self.board):
             x = stick_idx % 4
@@ -99,20 +92,7 @@ class Game:
             for z, token_color in enumerate(tokens):
                 if token_color == color:
                     positions.add((x, y, z))
-        return positions
-    
-    def _check_line_in_positions(self, positions, line_length):
-        if len(positions) < line_length:
-            return False
-        
-        positions_list = list(positions)
-        
-        for i in range(len(positions_list)):
-            if self._check_line_from_position(positions_list[i], positions, line_length):
-                return True
-        return False
-    
-    def _check_line_from_position(self, start_pos, all_positions, length):
+
         directions = [
             (1, 0, 0),   # horizontal x
             (0, 1, 0),   # horizontal y
@@ -128,36 +108,13 @@ class Game:
             (1, -1, 1),  # 3D diagonal
             (1, -1, -1)  # 3D diagonal
         ]
-        
-        for direction in directions:
-            count = 0
-            for step in range(-length + 1, length):
-                x = start_pos[0] + direction[0] * step
-                y = start_pos[1] + direction[1] * step
-                z = start_pos[2] + direction[2] * step
-                
-                if (x, y, z) in all_positions:
-                    count += 1
-                    if count >= length:
-                        return True
-                else:
-                    count = 0
-            
-            count = 0
-            for step in range(length):
-                x = start_pos[0] + direction[0] * step
-                y = start_pos[1] + direction[1] * step
-                z = start_pos[2] + direction[2] * step
-                
-                if (x, y, z) in all_positions:
-                    count += 1
-                else:
-                    break
-            
-            if count >= length:
-                return True
-        
-        return False
+        winning = set()
+        for x, y, z in positions:
+            for dx, dy, dz in directions:
+                line = {(x + dx * step, y + dy * step, z + dz * step) for step in range(4)}
+                if line <= positions:
+                    winning.update(line)
+        return winning
     
     def reset(self):
         self.board = [[] for _ in range(16)]

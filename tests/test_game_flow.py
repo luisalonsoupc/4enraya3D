@@ -75,9 +75,18 @@ class GameFlowTest(unittest.TestCase):
                         stick.extend([None] * (z + 1 - len(stick)))
                         stick[z] = color
                     self.assertEqual(game.check_winner(), color)
+                    self.assertEqual(game.winning_positions(color), set(points))
                     x, y, z = points[-1]
                     game.board[y * 4 + x][z] = None
                     self.assertIsNone(game.check_winner())
+                    self.assertEqual(game.winning_positions(color), set())
+
+    def test_multiple_winning_lines_include_only_their_rings(self):
+        game = Game("test")
+        for index in (0, 1, 2, 3, 4, 8, 12, 10):
+            game.board[index].append("red")
+        expected = {(x, 0, 0) for x in range(4)} | {(0, y, 0) for y in range(4)}
+        self.assertEqual(game.winning_positions("red"), expected)
 
     def test_diagonal_and_blue_wins_finish_the_game(self):
         for red_moves, blue_moves, winner in (

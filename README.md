@@ -29,8 +29,9 @@ Open http://localhost:5000 in two browser windows. The first player selects
 **Create Game**; the second can click its code in **Open games** or enter the
 ID and select **Join Game**. Scroll to zoom, and drag anywhere in the square
 board view, including its black margin, to rotate. The cursor shows your ring;
-hover a stick to highlight it and click it to drop the ring. Select
-**Play Again** after a game ends.
+hover a stick to highlight it and click it to drop the ring. When someone wins,
+the winning rings pulse in their own color on both boards. Select **Play Again**
+after a game ends.
 Each player can rotate their own view at any time, including during the other
 player's turn and while a ring is falling. A falling ring pauses while you
 drag and resumes when you release the mouse. The clicked ring starts falling
