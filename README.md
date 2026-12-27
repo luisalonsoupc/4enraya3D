@@ -33,7 +33,10 @@ hover a stick to highlight it and click it to drop the ring. Select
 **Play Again** after a game ends.
 Each player can rotate their own view at any time, including during the other
 player's turn and while a ring is falling. A falling ring pauses while you
-drag and resumes when you release the mouse.
+drag and resumes when you release the mouse. The clicked ring starts falling
+immediately; if the move is rejected, the preview is removed. When moves arrive
+quickly, each view catches up to the latest board rather than replaying an
+outdated animation queue.
 
 ## Deploy and test
 

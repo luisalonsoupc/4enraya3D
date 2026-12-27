@@ -19,6 +19,7 @@ class Room:
     game: Game
     players: dict[str, Player] = field(default_factory=dict)
     winner: str | None = None
+    last_move: tuple[int, str, int] | None = None
 
 
 class GameService:
@@ -62,7 +63,9 @@ class GameService:
             raise ValueError("You are not in a game.")
         if not isinstance(stick_index, int) or not room.game.is_valid_move(stick_index, player.color):
             raise ValueError("That move is not valid.")
+        level = len(room.game.board[stick_index])
         room.game.drop_token(stick_index, player.color)
+        room.last_move = (stick_index, player.color, level)
         winner = room.game.check_winner()
         if winner or room.game.is_board_full():
             room.winner = winner or "draw"
@@ -75,6 +78,7 @@ class GameService:
             raise ValueError("The game has not finished.")
         room.game.reset()
         room.winner = None
+        room.last_move = None
         self._notify(room)
 
     def leave(self, player: Player):

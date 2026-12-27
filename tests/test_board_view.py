@@ -8,6 +8,7 @@ from app import (
     GameView, RING_COLORS, board_figure, ring_cursor,
 )
 from game_logic import Game, GameState
+from game_service import Room
 
 
 class BoardViewTest(unittest.TestCase):
@@ -74,11 +75,17 @@ class BoardViewTest(unittest.TestCase):
             view.refresh()
             self.assertNotIn("0", view._selectable_sticks.value.split(","))
             self.assertIn("1", view._selectable_sticks.value.split(","))
+            self.assertIn("Your color: <strong>RED</strong>", view.identity.object)
+            self.assertIn(RING_COLORS["red"], view.identity.object)
             game.current_player_color = "black"
             view.refresh()
             self.assertEqual(view._selectable_sticks.value, "")
             self.assertIn("BLUE", view.status.object)
             self.assertIn("Blue", view.tokens.object)
+            view.player.color = "black"
+            view.refresh()
+            self.assertIn("Your color: <strong>BLUE</strong>", view.identity.object)
+            self.assertIn(RING_COLORS["black"], view.identity.object)
 
     def test_board_gesture_selects_only_valid_stick_indices(self):
         view = GameView.__new__(GameView)
@@ -89,6 +96,14 @@ class BoardViewTest(unittest.TestCase):
         for value in ("install", "clicked-9-1", "clicked-16-2", "clicked-x-3"):
             view.on_board_gesture_state(SimpleNamespace(new=value))
         self.assertEqual(moves, [9])
+
+    def test_rejected_move_cancels_the_matching_preview(self):
+        view = GameView.__new__(GameView)
+        view._board_render_pending = False
+        view._gesture_state = SimpleNamespace(value="")
+        view.play_move = lambda index: False
+        view.on_board_gesture_state(SimpleNamespace(new="clicked-9-12"))
+        self.assertEqual(view._gesture_state.value, "rejected-12")
 
     def test_camera_is_preserved_when_board_is_rebuilt(self):
         view = GameView()
@@ -106,31 +121,30 @@ class BoardViewTest(unittest.TestCase):
             winner=None,
         )}):
             view.player.game_id = "game"
+            view.player.color = "red"
             view.refresh()
         self.assertEqual(view.board.object.layout.scene.camera.eye.x, -2)
 
-    def test_consecutive_moves_are_animated_in_order(self):
+    def test_new_move_replaces_old_animation_with_latest_board(self):
         view = GameView()
         game = Game("game")
         game.add_player("red", "red")
         game.add_player("black", "black")
-        room = SimpleNamespace(game=game, winner=None)
+        room = Room(game)
         view.player.game_id = "game"
         view.player.color = "red"
 
         with patch("app.service.rooms", {"game": room}):
             view.refresh()
             game.drop_token(3, "red")
+            room.last_move = (3, "red", 0)
             view.refresh()
             first = view.animation["id"]
             original_figure = view.board.object
             game.drop_token(7, "black")
+            room.last_move = (7, "black", 0)
             view.refresh()
-            self.assertIs(view.board.object, original_figure)
-            self.assertEqual(view.animation["index"], 3)
-            self.assertEqual([item["index"] for item in view._animation_queue], [7])
-
-            view.on_board_gesture_state(SimpleNamespace(new=f"finished-{first}"))
+            self.assertIsNot(view.board.object, original_figure)
             second = view.animation["id"]
             self.assertEqual(view.animation["index"], 7)
             self.assertEqual(view.animation["board"][3], ["red"])
@@ -140,6 +154,49 @@ class BoardViewTest(unittest.TestCase):
             self.assertIsNone(view.animation)
             self.assertEqual(len(view.board.object.data), 21)
 
+    def test_coalesced_moves_show_all_rings_before_latest_drop(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+        with patch("app.service.rooms", {"game": room}):
+            view.refresh()
+            game.drop_token(3, "red")
+            game.drop_token(7, "black")
+            room.last_move = (7, "black", 0)
+            view.refresh()
+            self.assertEqual(view.animation["board"][3], ["red"])
+            self.assertEqual(view.animation["board"][7], [])
+            self.assertEqual(view.animation["index"], 7)
+            view.on_board_gesture_state(SimpleNamespace(new=f"finished-{view.animation['id']}"))
+            self.assertEqual(view._displayed_board, game.board)
+
+    def test_animation_timeout_settles_the_authoritative_board(self):
+        view = GameView()
+        callbacks = []
+        view.document = SimpleNamespace(
+            add_timeout_callback=lambda callback, delay: callbacks.append((callback, delay))
+        )
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+        with patch("app.service.rooms", {"game": room}):
+            view.refresh()
+            game.drop_token(3, "red")
+            room.last_move = (3, "red", 0)
+            view.refresh()
+            self.assertEqual(callbacks[0][1], 2500)
+            callbacks[0][0]()
+            self.assertIsNone(view.animation)
+            self.assertNotEqual(view.board.object.data[-1].name, "Dropping ring")
+            self.assertEqual(set(view.board.object.data[-1].customdata), {3})
+
     def test_move_waits_for_rotation_gesture_to_finish(self):
         view = GameView()
         game = Game("game")
@@ -147,14 +204,16 @@ class BoardViewTest(unittest.TestCase):
         game.add_player("black", "black")
         view.player.game_id = "game"
         view.player.color = "black"
-        with patch("app.service.rooms", {"game": SimpleNamespace(game=game, winner=None)}):
+        room = Room(game)
+        with patch("app.service.rooms", {"game": room}):
             view.refresh()
             original_figure = view.board.object
             view.on_board_gesture_state(SimpleNamespace(new="pressed-1"))
             game.drop_token(3, "red")
+            room.last_move = (3, "red", 0)
             view.refresh()
             self.assertIs(view.board.object, original_figure)
-            self.assertIsNone(view.animation)
+            self.assertTrue(view._animation_pending)
             view.on_board_gesture_state(SimpleNamespace(new="released-1"))
             self.assertEqual(view.animation["index"], 3)
             self.assertFalse(view._board_render_pending)
