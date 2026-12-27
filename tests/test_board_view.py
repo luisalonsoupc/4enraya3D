@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import plotly.graph_objects as go
 
@@ -7,6 +8,7 @@ from app import (
     GameView, board_figure, ring_cursor, stick_index_from_point,
     stick_index_from_points, update_stick_highlight,
 )
+from game_logic import Game, GameState
 
 
 class BoardViewTest(unittest.TestCase):
@@ -83,52 +85,84 @@ class BoardViewTest(unittest.TestCase):
             3,
         )
 
-    def test_board_click_uses_metadata_from_an_overlapping_trace(self):
+    def test_board_gesture_selects_only_valid_stick_indices(self):
         view = GameView.__new__(GameView)
-        callbacks = []
-        view.document = SimpleNamespace(
-            add_timeout_callback=lambda callback, delay: callbacks.append((callback, delay))
-        )
-        view._click_generation = 0
-        view._board_dragged = False
-        view.board = SimpleNamespace(click_data={"points": []})
+        view._board_render_pending = False
         moves = []
         view.play_move = moves.append
 
-        view.on_board_click(SimpleNamespace(
-            new={"points": [
-                {"curveNumber": 20, "x": 1.2, "y": 2.1},
-                {"curveNumber": 20, "customdata": 9},
-            ]}
-        ))
-
-        self.assertEqual(moves, [])
-        self.assertEqual(callbacks[0][1], 120)
-        callbacks[0][0]()
+        for value in ("install", "clicked-9-1", "clicked-16-2", "clicked-x-3"):
+            view.on_board_gesture_state(SimpleNamespace(new=value))
         self.assertEqual(moves, [9])
-        self.assertIsNone(view.board.click_data)
 
-    def test_drag_gesture_cancels_stick_selection(self):
-        view = GameView.__new__(GameView)
-        callbacks = []
-        view.document = SimpleNamespace(
-            add_timeout_callback=lambda callback, delay: callbacks.append(callback)
-        )
-        view._click_generation = 0
-        view._board_dragged = False
-        view.board = SimpleNamespace(click_data={"points": []})
-        moves = []
-        view.play_move = moves.append
+    def test_camera_is_preserved_when_board_is_rebuilt(self):
+        view = GameView()
+        camera = {"eye": {"x": -2, "y": 1, "z": 0.5}}
+        view.board.relayout_data = {"scene.camera": camera}
+        with patch("app.service.rooms", {"game": SimpleNamespace(
+            game=SimpleNamespace(
+                board=[[] for _ in range(16)],
+                state=GameState.WAITING,
+                get_current_player=lambda: "red",
+                get_tokens_remaining=lambda color: 32,
+                game_id="game",
+                is_full=lambda: False,
+            ),
+            winner=None,
+        )}):
+            view.player.game_id = "game"
+            view.refresh()
+        self.assertEqual(view.board.object.layout.scene.camera.eye.x, -2)
 
-        view.on_board_gesture_state(SimpleNamespace(new="pressed-1"))
-        view.on_board_gesture_state(SimpleNamespace(new="dragged-1"))
-        view.on_board_click(SimpleNamespace(
-            new={"points": [{"curveNumber": 3, "customdata": 3}]}
-        ))
+    def test_consecutive_moves_are_animated_in_order(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = SimpleNamespace(game=game, winner=None)
+        view.player.game_id = "game"
+        view.player.color = "red"
 
-        self.assertEqual(moves, [])
-        self.assertEqual(callbacks, [])
-        self.assertIsNone(view.board.click_data)
+        with patch("app.service.rooms", {"game": room}):
+            view.refresh()
+            game.drop_token(3, "red")
+            view.refresh()
+            first = view.animation["id"]
+            original_figure = view.board.object
+            game.drop_token(7, "black")
+            view.refresh()
+            self.assertIs(view.board.object, original_figure)
+            self.assertEqual(view.animation["index"], 3)
+            self.assertEqual([item["index"] for item in view._animation_queue], [7])
+
+            view.on_board_gesture_state(SimpleNamespace(new=f"finished-{first}"))
+            second = view.animation["id"]
+            self.assertEqual(view.animation["index"], 7)
+            self.assertEqual(view.animation["board"][3], ["red"])
+            view.on_board_gesture_state(SimpleNamespace(new=f"finished-{first}"))
+            self.assertEqual(view.animation["id"], second)
+            view.on_board_gesture_state(SimpleNamespace(new=f"finished-{second}"))
+            self.assertIsNone(view.animation)
+            self.assertEqual(len(view.board.object.data), 21)
+
+    def test_move_waits_for_rotation_gesture_to_finish(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        view.player.game_id = "game"
+        view.player.color = "black"
+        with patch("app.service.rooms", {"game": SimpleNamespace(game=game, winner=None)}):
+            view.refresh()
+            original_figure = view.board.object
+            view.on_board_gesture_state(SimpleNamespace(new="pressed-1"))
+            game.drop_token(3, "red")
+            view.refresh()
+            self.assertIs(view.board.object, original_figure)
+            self.assertIsNone(view.animation)
+            view.on_board_gesture_state(SimpleNamespace(new="released-1"))
+            self.assertEqual(view.animation["index"], 3)
+            self.assertFalse(view._board_render_pending)
 
     def test_drop_ring_uses_animated_vertical_position(self):
         board = [[] for _ in range(16)]

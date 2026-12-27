@@ -4,9 +4,9 @@ Two players play Connect 4 on a 4 x 4 x 4 board. Create a game, share its ID,
 and join from a second browser. Red plays first; four tokens in a line wins.
 
 The application and game rules are written in Python. Panel and Plotly provide
-the browser interface and 3D board, and Panel uses a WebSocket for live updates.
-Their browser libraries contain JavaScript; this repository has no handwritten
-JavaScript or Node.js runtime.
+the browser interface and 3D board, with a small browser-side script for
+interaction and animation. Panel uses a WebSocket for live updates; no Node.js
+runtime is required.
 
 ## Run locally
 
@@ -30,6 +30,9 @@ ID and select **Join Game**. Scroll to zoom, and drag anywhere in the square
 board view, including its black margin, to rotate. The cursor shows your ring;
 hover a stick to highlight it and click it to drop the ring. Select
 **Play Again** after a game ends.
+Each player can rotate their own view at any time, including during the other
+player's turn and while a ring is falling. A falling ring pauses while you
+drag and resumes when you release the mouse.
 
 ## Deploy and test
 

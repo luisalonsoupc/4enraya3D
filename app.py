@@ -1,5 +1,4 @@
 import os
-import time
 from math import cos, pi, sin
 from urllib.parse import quote
 from uuid import uuid4
@@ -101,9 +100,9 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
         for step in range(sides):
             current, following = step, (step + 1) % sides
             upper_current, upper_following = current + sides, following + sides
-            i_faces.extend((current, current, upper_current, bottom_center, top_center))
-            j_faces.extend((following, upper_current, upper_following, following, upper_current))
-            k_faces.extend((upper_current, upper_following, following, current, upper_following))
+            i_faces.extend((current, following, bottom_center, top_center))
+            j_faces.extend((following, upper_following, following, upper_current))
+            k_faces.extend((upper_current, upper_current, current, upper_following))
         return x_points, y_points, z_points, i_faces, j_faces, k_faces
 
     def torus_mesh(center_x, center_y, center_z):
@@ -229,7 +228,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None):
             color=ring_colors[dropping["color"]],
             opacity=0.58 if dimmed else 1,
             lighting=lighting, lightposition=lightposition, flatshading=False,
-            name="Dropping ring", hoverinfo="none", showlegend=False,
+            name="Dropping ring", meta=dropping.get("id"), hoverinfo="none", showlegend=False,
         ))
 
     background = "#0b0c14" if dimmed else "#10111d"
@@ -279,9 +278,9 @@ class GameView:
             styles={"flex": "0 1 600px", "--drop-ring-cursor": ring_cursor("#ff4444")},
         )
         self._gesture_state = pn.widgets.TextInput(value="", visible=False)
-        self._board_dragged = False
+        self._board_pressed = False
+        self._board_render_pending = False
         self._gesture_state.param.watch(self.on_board_gesture_state, "value")
-        self.board.param.watch(self.on_board_click, "click_data")
         self.board.param.watch(self.on_board_hover, "hover_data")
         self.create_button = pn.widgets.Button(name="Create Game", button_type="primary")
         self.join_id = pn.widgets.TextInput(name="Game ID")
@@ -290,9 +289,9 @@ class GameView:
         self.lobby_games = pn.Column(sizing_mode="stretch_width")
         self._lobby_game_ids = None
         self.hovered_stick = None
-        self._click_generation = 0
         self.animation = None
-        self._animation_callback = None
+        self._animation_queue = []
+        self._animation_id = 0
         self._displayed_board = None
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
         self.join_button.on_click(lambda event: self.perform(service.join, self.player, self.join_id.value))
@@ -314,6 +313,13 @@ class GameView:
             for root_id, (layout_model, _) in self.layout._models.items():
                 board_model = self.board._models[root_id][0]
                 gesture_model = self._gesture_state._models[root_id][0]
+                board_model.js_on_change(
+                    "layout",
+                    CustomJS(
+                        args={"state": gesture_model},
+                        code="if (state._preserveCamera) state._preserveCamera();",
+                    ),
+                )
                 gesture_model.js_on_change(
                     "value",
                     CustomJS(
@@ -324,6 +330,7 @@ class GameView:
                         },
                         code="""
                             function findView(view) {
+                                if (!view) return null;
                                 if (view.model.id === model.id) return view;
                                 for (const child of Object.values(view.child_views || {})) {
                                     const found = findView(child);
@@ -331,26 +338,133 @@ class GameView:
                                 }
                                 return null;
                             }
-                            if (state._gestureListenersInstalled) return;
+                            if (state._gestureListenersInstalled) {
+                                const parts = state.value.split("-");
+                                if (parts[0] === "animate") {
+                                    state._animateDrop(Number(parts[1]), Number(parts[2]));
+                                } else if (parts[0] === "stop") {
+                                    state._animationId = null;
+                                }
+                                return;
+                            }
+                            if (state.value.startsWith("animate-")) {
+                                state._pendingAnimation = state.value;
+                            } else if (state.value.startsWith("stop-")) {
+                                state._pendingAnimation = null;
+                            }
                             const view = findView(Bokeh.index[layout.id]);
-                            const graph = view?.el.querySelector(".js-plotly-plot");
-                            if (!graph) return;
+                            const graph = view?.shadow_el.querySelector(".js-plotly-plot");
+                            if (!graph || typeof graph.on !== "function") {
+                                const attempts = (state._installAttempts || 0) + 1;
+                                state._installAttempts = attempts;
+                                if (attempts <= 100) {
+                                    setTimeout(() => {
+                                        if (!state._gestureListenersInstalled) state.value = `install-${attempts}`;
+                                    }, 50);
+                                } else {
+                                    console.error("Could not initialize board interaction");
+                                    state.value = "interactionerror";
+                                }
+                                return;
+                            }
                             state._gestureListenersInstalled = true;
                             let start = null;
                             let gesture = 0;
+                            state._preserveCamera = () => {
+                                const camera = graph._fullLayout?.scene?._scene?.getCamera();
+                                if (camera && model.layout.scene) {
+                                    graph.layout.scene.camera = structuredClone(camera);
+                                    model.layout.scene.camera = structuredClone(camera);
+                                }
+                            };
+                            function rememberCamera(data) {
+                                const camera = data && data["scene.camera"];
+                                if (camera) {
+                                    graph.layout.scene.camera = structuredClone(camera);
+                                    if (model.layout.scene) {
+                                        model.layout.scene.camera = structuredClone(camera);
+                                    }
+                                }
+                            }
+                            graph.on("plotly_relayouting", rememberCamera);
+                            graph.on("plotly_relayout", rememberCamera);
+                            state._animateDrop = async (id, level) => {
+                                state._animationId = id;
+                                const deadline = performance.now() + 10000;
+                                let traceIndex;
+                                do {
+                                    traceIndex = graph.data?.findIndex((trace) =>
+                                        trace.name === "Dropping ring" && trace.meta === id);
+                                    if (traceIndex >= 0) break;
+                                    await new Promise(requestAnimationFrame);
+                                } while (state._animationId === id && performance.now() < deadline);
+                                if (state._animationId !== id) return;
+                                if (!(traceIndex >= 0)) {
+                                    state.value = `animationerror-${id}`;
+                                    return;
+                                }
+                                const offsets = Array.from(graph.data[traceIndex].z, (z) => z - 4.8);
+                                let elapsed = 0;
+                                let previous = performance.now();
+                                try {
+                                    while (state._animationId === id) {
+                                        const now = performance.now();
+                                        if (!start) elapsed += now - previous;
+                                        previous = now;
+                                        if (start) {
+                                            await new Promise(requestAnimationFrame);
+                                            continue;
+                                        }
+                                        const progress = Math.min(elapsed / 700, 1);
+                                        const eased = progress * progress * (3 - 2 * progress);
+                                        const z = 4.8 + (level + 0.45 - 4.8) * eased;
+                                        await Plotly.restyle(graph, {z: [offsets.map((offset) => z + offset)]}, [traceIndex]);
+                                        if (progress === 1) break;
+                                        await new Promise(requestAnimationFrame);
+                                    }
+                                    if (state._animationId === id) state.value = `finished-${id}`;
+                                } catch (error) {
+                                    console.error("Could not animate ring drop", error);
+                                    if (state._animationId === id) state.value = `animationerror-${id}`;
+                                }
+                            };
                             graph.addEventListener("pointerdown", (event) => {
-                                start = {x: event.clientX, y: event.clientY, dragged: false};
-                                state.value = `pressed-${++gesture}`;
+                                if (event.button !== 0) return;
+                                const point = graph._hoverdata?.[0];
+                                let index = point?.curveNumber;
+                                if (!(Number.isInteger(index) && index >= 0 && index < 16)) {
+                                    index = point?.customdata;
+                                }
+                                start = {x: event.clientX, y: event.clientY, index, dragged: false};
+                                ++gesture;
+                                state.value = `pressed-${gesture}`;
                             }, true);
-                            graph.addEventListener("pointermove", (event) => {
+                            window.addEventListener("pointermove", (event) => {
                                 if (!start || start.dragged) return;
                                 if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) {
                                     start.dragged = true;
-                                    state.value = `dragged-${gesture}`;
                                 }
                             }, true);
-                            graph.addEventListener("pointerup", () => { start = null; }, true);
-                            graph.addEventListener("pointercancel", () => { start = null; }, true);
+                            window.addEventListener("pointerup", (event) => {
+                                if (start) {
+                                    if (!start.dragged && event.button === 0 &&
+                                        Number.isInteger(start.index) && start.index >= 0 && start.index < 16) {
+                                        state.value = `clicked-${start.index}-${gesture}`;
+                                    } else {
+                                        state.value = `released-${gesture}`;
+                                    }
+                                }
+                                start = null;
+                            }, true);
+                            window.addEventListener("pointercancel", () => {
+                                if (start) state.value = `released-${gesture}`;
+                                start = null;
+                            }, true);
+                            if (state._pendingAnimation) {
+                                const parts = state._pendingAnimation.split("-");
+                                state._pendingAnimation = null;
+                                state._animateDrop(Number(parts[1]), Number(parts[2]));
+                            }
                         """,
                     ),
                 )
@@ -371,28 +485,35 @@ class GameView:
             self.status.object = str(error)
 
     def on_board_gesture_state(self, event):
-        self._board_dragged = event.new.startswith("dragged-")
-
-    def on_board_click(self, event):
-        if not event.new:
-            return
-        points = event.new.get("points", [])
-        if points and not self._board_dragged:
-            self._click_generation += 1
-            generation = self._click_generation
-            self.document.add_timeout_callback(
-                lambda: self.complete_board_click(points, generation), 120
-            )
-        self.board.click_data = None
-
-    def complete_board_click(self, points, generation):
-        if generation != self._click_generation or self._board_dragged:
-            return
-        index = stick_index_from_points(points)
-        if index is not None:
-            self.play_move(index)
+        parts = event.new.split("-")
+        if parts[0] == "interactionerror":
+            self.status.object = "Could not initialize board interaction. Reload the page."
+        elif len(parts) == 2 and parts[0] == "pressed":
+            self._board_pressed = True
+        elif len(parts) == 2 and parts[0] == "released":
+            self._board_pressed = False
+            if self._board_render_pending:
+                self.refresh()
+        elif len(parts) == 3 and parts[0] == "clicked" and parts[1].isdigit():
+            self._board_pressed = False
+            index = int(parts[1])
+            if 0 <= index < 16:
+                self.play_move(index)
+            if self._board_render_pending:
+                self.refresh()
+        elif (
+            len(parts) == 2 and parts[0] in ("finished", "animationerror")
+            and parts[1].isdigit() and self.animation
+            and int(parts[1]) == self.animation["id"]
+        ):
+            self.animation = None
+            self.refresh()
+            if parts[0] == "animationerror":
+                self.status.object = "Could not animate the ring drop."
 
     def on_board_hover(self, event):
+        if self._board_pressed:
+            return
         points = (event.new or {}).get("points", [])
         index = stick_index_from_points(points)
         room = service.rooms.get(self.player.game_id)
@@ -419,39 +540,13 @@ class GameView:
         if room is None or self.player.color is None:
             self.perform(service.move, self.player, index)
             return
-        board_before = [stick[:] for stick in room.game.board]
-        color = self.player.color
         try:
             service.move(self.player, index)
         except ValueError as error:
             self.status.object = str(error)
             return
         self.hovered_stick = None
-        self.animation = {
-            "board": board_before,
-            "index": index,
-            "color": color,
-            "level": len(board_before[index]),
-            "started": time.monotonic(),
-        }
         self.refresh()
-
-    def animate_drop(self):
-        self._animation_callback = None
-        if self.animation is None:
-            return
-        progress = min((time.monotonic() - self.animation["started"]) / 0.7, 1)
-        eased_progress = progress * progress * (3 - 2 * progress)
-        center_z = self.animation["start_z"] + (
-            self.animation["target_z"] - self.animation["start_z"]
-        ) * eased_progress
-        trace = self.board.object.data[self.animation["trace_index"]]
-        trace.z = [center_z + offset for offset in self.animation["z_offsets"]]
-        if progress >= 1:
-            self.animation = None
-            self.refresh()
-            return
-        self._animation_callback = self.document.add_timeout_callback(self.animate_drop, 16)
 
     def refresh_lobby(self):
         available_games = tuple(sorted(
@@ -479,7 +574,10 @@ class GameView:
         self.refresh_lobby()
         room = service.rooms.get(self.player.game_id)
         if room is None:
+            if self.animation:
+                self._gesture_state.value = f"stop-{self.animation['id']}"
             self.animation = None
+            self._animation_queue.clear()
             self._displayed_board = None
             self.hovered_stick = None
             self.board.styles = {
@@ -505,24 +603,27 @@ class GameView:
             change = self.find_single_drop(self._displayed_board, current_board)
             if change:
                 index, color, level = change
-                self.animation = {
+                self._animation_queue.append({
                     "board": self._displayed_board,
                     "index": index,
                     "color": color,
                     "level": level,
-                    "started": time.monotonic(),
-                }
+                })
             elif self._displayed_board != current_board:
+                if self.animation:
+                    self._gesture_state.value = f"stop-{self.animation['id']}"
                 self.animation = None
+                self._animation_queue.clear()
         self._displayed_board = current_board
+        animation_started = False
+        if self.animation is None and self._animation_queue and not self._board_pressed:
+            self._animation_id += 1
+            self.animation = self._animation_queue.pop(0)
+            self.animation["id"] = self._animation_id
+            animation_started = True
         is_my_turn = game.state == GameState.PLAYING and game.get_current_player() == self.player.color
         if not is_my_turn:
             self.hovered_stick = None
-        cursor_color = "#ff4444" if game.get_current_player() == "red" else "#3c424b"
-        self.board.styles = {
-            **self.board.styles,
-            "--drop-ring-cursor": ring_cursor(cursor_color),
-        }
         self.game_id.object = f"**Game ID:** `{game.game_id}`"
         self.players.object = (
             f"Red: {'You' if self.player.color == 'red' else 'Opponent'} | "
@@ -554,32 +655,37 @@ class GameView:
             "background": status_color,
             "color": "#ffffff",
         }
+        self.reset_button.visible = game.state == GameState.FINISHED
+        if self._board_pressed:
+            self._board_render_pending = True
+            return
+        self._board_render_pending = False
+        cursor_color = "#ff4444" if game.get_current_player() == "red" else "#3c424b"
+        self.board.styles = {
+            **self.board.styles,
+            "--drop-ring-cursor": ring_cursor(cursor_color),
+        }
+        if self.animation and not animation_started:
+            return
         board_state = game.board
         dropping = None
         if self.animation:
-            progress = min((time.monotonic() - self.animation["started"]) / 0.7, 1)
-            eased_progress = progress * progress * (3 - 2 * progress)
             board_state = self.animation["board"]
-            target_z = self.animation["level"] + 0.45
             dropping = {
+                "id": self.animation["id"],
                 "index": self.animation["index"],
                 "color": self.animation["color"],
-                "z": 4.8 + (target_z - 4.8) * eased_progress,
+                "z": 4.8,
             }
-        self.board.object = board_figure(
+        camera = self.board.object.layout.scene.camera.to_plotly_json()
+        figure = board_figure(
             board_state, is_my_turn=is_my_turn,
             hover_index=self.hovered_stick, dropping=dropping,
         )
+        figure.update_layout(scene_camera=camera)
+        self.board.object = figure
         if self.animation and dropping:
-            drop_trace_index = len(self.board.object.data) - 1
-            drop_trace = self.board.object.data[drop_trace_index]
-            self.animation["trace_index"] = drop_trace_index
-            self.animation["start_z"] = 4.8
-            self.animation["target_z"] = target_z
-            self.animation["z_offsets"] = tuple(z - dropping["z"] for z in drop_trace.z)
-            if self._animation_callback is None:
-                self._animation_callback = self.document.add_timeout_callback(self.animate_drop, 16)
-        self.reset_button.visible = game.state == GameState.FINISHED
+            self._gesture_state.value = f"animate-{self.animation['id']}-{self.animation['level']}"
 
     @staticmethod
     def find_single_drop(previous_board, current_board):
