@@ -1,6 +1,7 @@
 import json
 import os
 from math import cos, pi, sin
+from time import monotonic
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -22,12 +23,13 @@ STICK_SPACING = 1.5
 RING_COLORS = {"red": "#ff4444", "black": "#2787ff"}
 STICK_HIGHLIGHT_COLOR = "#39ff88"
 WINNING_RING_LIGHTING = {
-    "ambient": 1,
-    "diffuse": 0.4,
-    "specular": 1,
-    "roughness": 0.25,
-    "fresnel": 1,
+    "ambient": 0.4,
+    "diffuse": 0.8,
+    "specular": 0.75,
+    "roughness": 0.3,
+    "fresnel": 0.2,
 }
+ANIMATION_TIMEOUT_MS = 8000
 STICK_LIGHTING = {
     "ambient": 0.48,
     "diffuse": 0.68,
@@ -212,18 +214,14 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
         if (index % 4, index // 4, level) in winning_positions
     ]
     for index, level, color in winning_rings:
-        for tube_radius, ring_color, opacity, name in (
-            (0.15, RING_COLORS[color], 0.20, "Winning ring glow"),
-            (0.10, RING_COLORS[color], 1, "Winning ring"),
-        ):
-            mesh = torus_mesh(*stick_position(index), level + 0.45, tube_radius)
-            figure.add_trace(go.Mesh3d(
-                x=mesh[0], y=mesh[1], z=mesh[2],
-                i=mesh[3], j=mesh[4], k=mesh[5],
-                color=ring_color, opacity=opacity,
-                lighting=WINNING_RING_LIGHTING, lightposition=lightposition,
-                name=name, hoverinfo="skip", showlegend=False,
-            ))
+        mesh = torus_mesh(*stick_position(index), level + 0.45)
+        figure.add_trace(go.Mesh3d(
+            x=mesh[0], y=mesh[1], z=mesh[2],
+            i=mesh[3], j=mesh[4], k=mesh[5],
+            color=RING_COLORS[color], opacity=1,
+            lighting=WINNING_RING_LIGHTING, lightposition=lightposition,
+            flatshading=False, name="Winning ring", hoverinfo="skip", showlegend=False,
+        ))
 
     if dropping:
         mesh = torus_mesh(*stick_position(dropping["index"]), dropping["z"])
@@ -306,6 +304,7 @@ class GameView:
         self._animation_pending = False
         self._animation_id = 0
         self._displayed_board = None
+        self._preview_move = None
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
         self.join_button.on_click(lambda event: self.perform(service.join, self.player, self.join_id.value))
         self.reset_button.on_click(lambda event: self.perform(service.reset, self.player))
@@ -372,7 +371,7 @@ class GameView:
                             if (state._gestureListenersInstalled) {
                                 const parts = state.value.split("-");
                                 if (parts[0] === "animate") {
-                                    state._animateDrop(Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4]);
+                                    state._animateDrop(Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4], parts[5] === "local");
                                 } else if (parts[0] === "stop") {
                                     state._stopDrop(Number(parts[1]));
                                 } else if (parts[0] === "rejected") {
@@ -417,7 +416,7 @@ class GameView:
                             let lastGlowFrame = 0;
                             async function pulseWinningRings(now) {
                                 const indices = (graph.data || []).flatMap((trace, index) =>
-                                    trace.name === "Winning ring glow" ? [index] : []);
+                                    trace.name === "Winning ring" ? [index] : []);
                                 if (!graph.isConnected || !indices.length) {
                                     glowRunning = false;
                                     return;
@@ -426,7 +425,10 @@ class GameView:
                                     lastGlowFrame = now;
                                     const pulse = (1 - Math.cos(now * 2 * Math.PI / 1600)) / 2;
                                     try {
-                                        await Plotly.restyle(graph, {opacity: 0.15 + 0.45 * pulse}, indices);
+                                        await Plotly.restyle(graph, {
+                                            "lighting.ambient": 0.35 + 0.3 * pulse,
+                                            "lighting.specular": 0.6 + 0.35 * pulse,
+                                        }, indices);
                                     } catch (error) {
                                         console.error("Could not animate winning rings", error);
                                         glowRunning = false;
@@ -437,7 +439,7 @@ class GameView:
                                 requestAnimationFrame(pulseWinningRings);
                             }
                             function startWinningGlow() {
-                                if (!glowRunning && graph.data?.some((trace) => trace.name === "Winning ring glow")) {
+                                if (!glowRunning && graph.data?.some((trace) => trace.name === "Winning ring")) {
                                     glowRunning = true;
                                     requestAnimationFrame(pulseWinningRings);
                                 }
@@ -514,8 +516,8 @@ class GameView:
                                         drawHover();
                                     }
                                 });
-                                startWinningGlow();
                             });
+                            startWinningGlow();
                             state._preserveCamera = () => {
                                 const camera = graph._fullLayout?.scene?._scene?.getCamera();
                                 if (camera && model.layout.scene) {
@@ -561,6 +563,7 @@ class GameView:
                             async function runDrop(drop) {
                                 let elapsed = 0;
                                 let previous = performance.now();
+                                let lastProgress = 0;
                                 const deadline = previous + 10000;
                                 try {
                                     while (!drop.cancelled && state._drop === drop) {
@@ -569,6 +572,10 @@ class GameView:
                                             trace.name === "Dropping ring" && trace.meta === drop.id);
                                         const official = traceIndex >= 0;
                                         if (official && drop.preview && !drop.previewRemoved) {
+                                            const z = drop.currentZ ?? 4.8;
+                                            await Plotly.restyle(graph, {
+                                                z: [ringTemplate.z.map((offset) => z + offset)],
+                                            }, [traceIndex]);
                                             await removePreview(drop);
                                             drop.previewRemoved = true;
                                             continue;
@@ -585,10 +592,19 @@ class GameView:
                                             await new Promise(requestAnimationFrame);
                                             continue;
                                         }
-                                        elapsed += now - previous;
+                                        elapsed += Math.min(now - previous, 60);
                                         previous = now;
+                                        if (drop.id && now - lastProgress >= 1000) {
+                                            lastProgress = now;
+                                            state.value = `progress-${drop.id}-${Math.floor(now)}`;
+                                        }
                                         const progress = Math.min(elapsed / 700, 1);
                                         if (progress === 1 && !official && drop.finishedPreview) {
+                                            if (drop.local && drop.id) {
+                                                state._drop = null;
+                                                state.value = `finished-${drop.id}`;
+                                                return;
+                                            }
                                             if (now > deadline) throw new Error("Move was not confirmed");
                                             await new Promise(requestAnimationFrame);
                                             continue;
@@ -596,9 +612,10 @@ class GameView:
                                         const eased = progress * progress * (3 - 2 * progress);
                                         const z = 4.8 + (drop.level + 0.45 - 4.8) * eased;
                                         await Plotly.restyle(graph, {z: [ringTemplate.z.map((offset) => z + offset)]}, [traceIndex]);
+                                        drop.currentZ = z;
                                         if (progress === 1) {
-                                            if (official) {
-                                                await removePreview(drop);
+                                            if (official || (drop.local && drop.id)) {
+                                                if (official) await removePreview(drop);
                                                 if (!drop.cancelled && state._drop === drop) {
                                                     state._drop = null;
                                                     state.value = `finished-${drop.id}`;
@@ -618,16 +635,22 @@ class GameView:
                                     }
                                 }
                             }
-                            state._animateDrop = (id, level, index, color) => {
+                            state._animateDrop = (id, level, index, color, local) => {
                                 if (id <= (state._lastAnimationId || 0)) return;
-                                state._lastAnimationId = id;
                                 const drop = state._drop;
                                 if (drop?.preview && drop.index === index &&
                                     drop.color === color && drop.level === level) {
+                                    state._lastAnimationId = id;
                                     drop.id = id;
+                                    drop.local = local;
                                     pendingGesture = null;
                                     return;
                                 }
+                                if (local) {
+                                    state.value = `needtrace-${id}`;
+                                    return;
+                                }
+                                state._lastAnimationId = id;
                                 state._stopDrop();
                                 const next = {id, level, index, color, cancelled: false};
                                 state._drop = next;
@@ -665,9 +688,11 @@ class GameView:
                                 }).catch((error) => {
                                     console.error("Could not start ring drop", error);
                                     if (!drop.cancelled && state._drop === drop) {
+                                        const fallbackId = drop.local && drop.id;
+                                        if (fallbackId) state._lastAnimationId = fallbackId - 1;
                                         state._stopDrop();
                                         movePending = false;
-                                        state.value = "moveerror";
+                                        state.value = fallbackId ? `needtrace-${fallbackId}` : "moveerror";
                                     }
                                 });
                             };
@@ -709,7 +734,7 @@ class GameView:
                             if (state._pendingAnimation) {
                                 const parts = state._pendingAnimation.split("-");
                                 state._pendingAnimation = null;
-                                state._animateDrop(Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4]);
+                                state._animateDrop(Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4], parts[5] === "local");
                             }
                         """,
                     ),
@@ -738,6 +763,19 @@ class GameView:
             self.status.object = "Could not start or confirm the ring drop."
         elif parts[0] == "glowerror":
             self.status.object = "Could not animate the winning rings."
+        elif (
+            len(parts) == 3 and parts[0] == "progress" and parts[1].isdigit()
+            and self.animation and int(parts[1]) == self.animation["id"]
+        ):
+            self.animation["progress_at"] = monotonic()
+        elif (
+            len(parts) == 2 and parts[0] == "needtrace" and parts[1].isdigit()
+            and self.animation and int(parts[1]) == self.animation["id"]
+            and self.animation["local"]
+        ):
+            self.animation["local"] = False
+            self._animation_pending = True
+            self.refresh()
         elif len(parts) == 2 and parts[0] == "pressed":
             self._board_pressed = True
         elif len(parts) == 2 and parts[0] == "released":
@@ -777,17 +815,47 @@ class GameView:
         self._gesture_state.value = f"stop-{animation_id}"
         self.refresh()
 
+    def check_animation_timeout(self, animation_id):
+        if not self.animation or self.animation["id"] != animation_id:
+            return
+        elapsed = monotonic() - self.animation["progress_at"]
+        if self._board_pressed or elapsed < ANIMATION_TIMEOUT_MS / 1000:
+            if self.document is not None:
+                delay = max(250, int(ANIMATION_TIMEOUT_MS - elapsed * 1000))
+                self.document.add_timeout_callback(lambda: self.check_animation_timeout(animation_id), delay)
+            return
+        self.finish_animation(animation_id)
+
+    def start_animation(self):
+        animation = self.animation
+        self._animation_pending = False
+        animation_id = animation["id"]
+        mode = "local" if animation["local"] else "remote"
+        self._gesture_state.value = (
+            f"animate-{animation_id}-{animation['level']}-"
+            f"{animation['index']}-{animation['color']}-{mode}"
+        )
+        if self.document is not None and not animation.get("timeout_scheduled"):
+            animation["timeout_scheduled"] = True
+            self.document.add_timeout_callback(
+                lambda: self.check_animation_timeout(animation_id), ANIMATION_TIMEOUT_MS
+            )
+
     def play_move(self, index):
         room = service.rooms.get(self.player.game_id)
         if room is None or self.player.color is None:
             self.perform(service.move, self.player, index)
             return False
         try:
+            if 0 <= index < len(room.game.board):
+                self._preview_move = (index, self.player.color, len(room.game.board[index]))
             service.move(self.player, index)
+            self.refresh()
         except ValueError as error:
             self.status.object = str(error)
             return False
-        self.refresh()
+        finally:
+            self._preview_move = None
         return True
 
     def refresh_lobby(self):
@@ -844,6 +912,7 @@ class GameView:
         game = room.game
         current_board = [stick[:] for stick in game.board]
         if self._displayed_board is not None and self._displayed_board != current_board:
+            previous_animation = self.animation is not None
             if self.animation:
                 self._gesture_state.value = f"stop-{self.animation['id']}"
             self.animation = None
@@ -860,6 +929,8 @@ class GameView:
                     self.animation = {
                         "id": self._animation_id, "board": before_drop,
                         "index": index, "color": color, "level": level,
+                        "local": room.last_move == self._preview_move and not previous_animation,
+                        "progress_at": monotonic(),
                     }
                     self._animation_pending = True
         self._displayed_board = current_board
@@ -922,6 +993,9 @@ class GameView:
         }
         if self.animation and not self._animation_pending:
             return
+        if self.animation and self.animation["local"]:
+            self.start_animation()
+            return
         board_state = game.board
         dropping = None
         if self.animation:
@@ -944,14 +1018,7 @@ class GameView:
         figure.update_layout(scene_camera=camera)
         self.board.object = figure
         if self.animation and dropping:
-            self._animation_pending = False
-            animation_id = self.animation["id"]
-            self._gesture_state.value = (
-                f"animate-{animation_id}-{self.animation['level']}-"
-                f"{self.animation['index']}-{self.animation['color']}"
-            )
-            if self.document is not None:
-                self.document.add_timeout_callback(lambda: self.finish_animation(animation_id), 2500)
+            self.start_animation()
 
 
 def create_app():

@@ -5,7 +5,7 @@ from unittest.mock import patch
 import plotly.graph_objects as go
 
 from app import (
-    GameView, RING_COLORS, board_figure, ring_cursor,
+    ANIMATION_TIMEOUT_MS, GameView, RING_COLORS, board_figure, ring_cursor,
 )
 from game_logic import Game, GameState
 from game_service import Room
@@ -189,16 +189,92 @@ class BoardViewTest(unittest.TestCase):
         room = Room(game)
         view.player.game_id = "game"
         view.player.color = "red"
-        with patch("app.service.rooms", {"game": room}):
+        clock = [100.0]
+        with patch("app.service.rooms", {"game": room}), patch("app.monotonic", lambda: clock[0]):
             view.refresh()
             game.drop_token(3, "red")
             room.last_move = (3, "red", 0)
             view.refresh()
-            self.assertEqual(callbacks[0][1], 2500)
+            self.assertEqual(callbacks[0][1], ANIMATION_TIMEOUT_MS)
+            clock[0] += 7
+            view.on_board_gesture_state(SimpleNamespace(new=f"progress-{view.animation['id']}-1"))
+            clock[0] += 1
             callbacks[0][0]()
+            self.assertIsNotNone(view.animation)
+            clock[0] += 8
+            callbacks[1][0]()
             self.assertIsNone(view.animation)
             self.assertNotEqual(view.board.object.data[-1].name, "Dropping ring")
             self.assertEqual(set(view.board.object.data[-1].customdata), {3})
+
+    def test_local_preview_is_kept_until_animation_finishes(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+
+        def move(player, index):
+            game.drop_token(index, player.color)
+            room.last_move = (index, player.color, 0)
+
+        with patch("app.service.rooms", {"game": room}), patch("app.service.move", side_effect=move):
+            view.refresh()
+            original_figure = view.board.object
+            self.assertTrue(view.play_move(3))
+            self.assertIs(view.board.object, original_figure)
+            self.assertEqual(view._gesture_state.value, "animate-1-0-3-red-local")
+            view.on_board_gesture_state(SimpleNamespace(new="finished-1"))
+            self.assertIsNot(view.board.object, original_figure)
+            self.assertEqual(set(view.board.object.data[-1].customdata), {3})
+
+    def test_missing_local_preview_falls_back_to_server_trace(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+
+        def move(player, index):
+            game.drop_token(index, player.color)
+            room.last_move = (index, player.color, 0)
+
+        with patch("app.service.rooms", {"game": room}), patch("app.service.move", side_effect=move):
+            view.refresh()
+            view.play_move(3)
+            view.on_board_gesture_state(SimpleNamespace(new="needtrace-1"))
+            self.assertFalse(view.animation["local"])
+            self.assertEqual(view._gesture_state.value, "animate-1-0-3-red-remote")
+            self.assertEqual(view.board.object.data[-1].name, "Dropping ring")
+
+    def test_local_move_catches_up_an_unfinished_opponent_animation(self):
+        view = GameView()
+        game = Game("game")
+        game.add_player("red", "red")
+        game.add_player("black", "black")
+        room = Room(game)
+        view.player.game_id = "game"
+        view.player.color = "red"
+
+        def move(player, index):
+            game.drop_token(index, player.color)
+            room.last_move = (index, player.color, 0)
+
+        with patch("app.service.rooms", {"game": room}), patch("app.service.move", side_effect=move):
+            view.refresh()
+            game.drop_token(7, "black")
+            room.last_move = (7, "black", 0)
+            view.refresh()
+            self.assertTrue(view.play_move(3))
+            self.assertFalse(view.animation["local"])
+            self.assertEqual(view.animation["board"][7], ["black"])
+            self.assertEqual(view.board.object.data[-1].name, "Dropping ring")
+            previous_ring = next(trace for trace in view.board.object.data if trace.color == RING_COLORS["black"])
+            self.assertEqual(set(previous_ring.customdata), {7})
 
     def test_move_waits_for_rotation_gesture_to_finish(self):
         view = GameView()
@@ -259,16 +335,13 @@ class BoardViewTest(unittest.TestCase):
             for view in views:
                 view.refresh()
                 self.assertEqual(view.board.object.data[-1].name, "Dropping ring")
-                self.assertNotIn("Winning ring glow", [trace.name for trace in view.board.object.data])
+                self.assertNotIn("Winning ring", [trace.name for trace in view.board.object.data])
                 view.finish_animation(view.animation["id"])
                 traces = view.board.object.data
-                glows = [trace for trace in traces if trace.name == "Winning ring glow"]
-                self.assertEqual(len(glows), 4)
-                self.assertTrue(all(trace.color == RING_COLORS["black"] for trace in glows))
-                self.assertNotIn("Winning ring outline", [trace.name for trace in traces])
                 winning = [trace for trace in traces if trace.name == "Winning ring"]
                 self.assertEqual(len(winning), 4)
                 self.assertTrue(all(trace.color == RING_COLORS["black"] and trace.opacity == 1 for trace in winning))
+                self.assertTrue(all(trace.lighting.ambient < 1 and trace.lighting.diffuse > 0 for trace in winning))
                 self.assertEqual(
                     {round(sum(trace.z) / len(trace.z), 2) for trace in winning},
                     {0.45, 1.45, 2.45, 3.45},
@@ -278,7 +351,7 @@ class BoardViewTest(unittest.TestCase):
             room.last_move = None
             for view in views:
                 view.refresh()
-                self.assertNotIn("Winning ring glow", [trace.name for trace in view.board.object.data])
+                self.assertNotIn("Winning ring", [trace.name for trace in view.board.object.data])
 
 
 if __name__ == "__main__":
