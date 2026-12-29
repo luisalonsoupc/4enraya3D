@@ -15,6 +15,7 @@ class Game:
         self.board = [[] for _ in range(16)]
         self.players = {}
         self.current_player_color = None
+        self.starting_color = 'red'
         self.tokens_per_player = {
             'red': 32,
             'black': 32
@@ -119,7 +120,8 @@ class Game:
     def reset(self):
         self.board = [[] for _ in range(16)]
         self.state = GameState.PLAYING
-        self.current_player_color = 'red'
+        self.starting_color = 'black' if self.starting_color == 'red' else 'red'
+        self.current_player_color = self.starting_color
         self.tokens_per_player = {
             'red': 32,
             'black': 32

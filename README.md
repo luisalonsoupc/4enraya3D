@@ -26,7 +26,8 @@ python app.py
 ```
 
 Open http://localhost:5000 in two browser windows. The first player selects
-**Create Game**; the second selects its code under **Join a game**. The colored
+**Create Game**; the second selects its code under **Join a game**. The board appears
+once the opponent has joined. The colored
 cards show your color and whose turn it is; each small rectangle represents a
 remaining ring, arranged to suit the screen orientation. Scroll to zoom, and
 drag anywhere in the square board view, including its black margin, to rotate.
@@ -34,12 +35,13 @@ With a mouse, hover a stick and click it to drop the ring shown by the cursor.
 On a touchscreen, tap a
 stick to highlight it, then tap the same stick again to drop a ring; tap a
 different stick to select that one instead. When someone wins,
-the winning rings pulse brightly from their own color toward white on both boards. Select **Play Again**
-after a game ends.
+the winning rings pulse brightly from their own color toward white on both boards. Select **Revancha**
+after a game ends to play again; the player who did not start the last game moves first.
+Select **Salir** at any time to return to the first screen; this ends the game for both players.
 Each player can rotate their own view at any time, including during the other
 player's turn and while a ring is falling. A falling ring pauses while you
 drag and resumes when you release the mouse. The clicked ring starts falling
-immediately; if the move is rejected, the preview is removed. When moves arrive
+immediately and your board dims; if the move is rejected, the preview is removed. When moves arrive
 quickly, each view catches up to the latest board rather than replaying an
 outdated animation queue.
 

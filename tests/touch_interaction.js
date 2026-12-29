@@ -27,6 +27,9 @@ function createBoard(winning = false) {
         on: register(plotlyEvents),
     };
     const state = {value: ""};
+    const moveRequest = {value: ""};
+    const dropResult = {value: ""};
+    const relayouts = [];
     const selectable = {value: Array.from({length: 16}, (_, i) => i).join(",")};
     const model = {id: "board", data: traces, layout: {scene: {}}};
     const layout = {id: "layout"};
@@ -35,9 +38,11 @@ function createBoard(winning = false) {
     const frames = [];
     const restyles = [];
     const plotly = {
+        relayout: async (target, updates) => { relayouts.push(updates); },
         restyle: async (target, updates, indices) => {
             restyles.push({updates, indices});
             indices.forEach((index, i) => {
+                if (!target.data[index]) return;
                 if (updates.color) target.data[index].color = updates.color[i];
                 if (updates.lighting) target.data[index].lighting = updates.lighting[i];
                 if (updates.vertexcolor) target.data[index].vertexcolor = updates.vertexcolor[i];
@@ -46,6 +51,8 @@ function createBoard(winning = false) {
     };
     const args = {
         layout, model, state, selectable, boardInfo: {}, ringTemplate: {},
+        moveRequest, dropResult, dimBackground: "#000000",
+        dimTraces: Array.from({length: 16}, () => ({color: "#705c47", vertexcolor: ["#705c47", "#705c47"]})),
         ringColors: {red: "#ff4444"}, stickSpacing: 1.5, highlightColor: "#39ff88",
         highlightLighting: {ambient: 1}, glowMin: 0.3, glowMax: 0.88,
         Bokeh: {index: {layout: view}}, Plotly: plotly,
@@ -63,7 +70,7 @@ function createBoard(winning = false) {
         for (let i = 0; i < 5; i++) await Promise.resolve();
     };
     return {
-        graph, model, state, selectable, previews, restyles, event, flush,
+        graph, model, state, moveRequest, selectable, previews, restyles, event, flush,
         down: (e) => emit(graphEvents, "pointerdown", e),
         move: (e) => emit(windowEvents, "pointermove", e),
         up: (e) => emit(windowEvents, "pointerup", e),
@@ -140,7 +147,10 @@ async function main() {
         assert.deepEqual(board.green(), []);
         assert.equal(board.previews.length, 1);
         assert.equal(board.previews[0].index, 5);
-        assert.match(board.state.value, /^clicked-5-/);
+        assert.match(board.moveRequest.value, /^clicked-5-/);
+        // Later gestures must not overwrite the pending move.
+        board.down(board.event());
+        assert.match(board.moveRequest.value, /^clicked-5-/);
     }
     {
         const board = createBoard();

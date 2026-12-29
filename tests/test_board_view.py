@@ -180,6 +180,8 @@ class BoardViewTest(unittest.TestCase):
             self.assertFalse(red.lobby_notice.visible)
             self.assertTrue(red.game_id.visible)
             self.assertFalse(red.turn.visible)
+            self.assertFalse(red.board_area.visible)
+            self.assertNotEqual(red._gesture_state.value, "install")
             self.assertEqual(red.tokens.object.count('aria-hidden="true"'), 64)
 
             blue.refresh_lobby()
@@ -188,6 +190,8 @@ class BoardViewTest(unittest.TestCase):
             self.assertTrue(blue.game_screen.visible)
             self.assertFalse(red.game_id.visible)
             self.assertTrue(red.turn.visible)
+            self.assertTrue(red.board_area.visible)
+            self.assertEqual(red._gesture_state.value, "install")
             self.assertIn(">RED's TURN</div>", blue.turn.object)
             self.assertIn(">YOU PLAY BLUE</div>", blue.identity.object)
 
@@ -211,6 +215,35 @@ class BoardViewTest(unittest.TestCase):
             self.assertTrue(blue.lobby_screen.visible)
             self.assertFalse(blue.game_screen.visible)
             self.assertIn("disconnected", blue.lobby_notice.object)
+
+    def test_leave_button_returns_to_the_lobby(self):
+        service = GameService()
+        red, blue = GameView(), GameView()
+        red.player.notify = red.refresh
+        blue.player.notify = blue.refresh
+        with patch("app.service", service):
+            red.create_button.clicks += 1
+            service.join(blue.player, red.player.game_id)
+            red.leave_button.clicks += 1
+            self.assertEqual(service.rooms, {})
+            for view in (red, blue):
+                self.assertTrue(view.lobby_screen.visible)
+                self.assertFalse(view.game_screen.visible)
+            self.assertFalse(red.lobby_notice.visible)
+            self.assertIn("disconnected", blue.lobby_notice.object)
+
+    def test_move_and_drop_results_use_their_own_channels(self):
+        view = GameView()
+        moves = []
+        view.play_move = moves.append
+        view._move_request.value = "clicked-9-1"
+        view._gesture_state.value = "pressed-2"
+        self.assertEqual(moves, [9])
+        view.animation = {"id": 4}
+        finished = []
+        view.finish_animation = finished.append
+        view._drop_result.value = "finished-4"
+        self.assertEqual(finished, [4])
 
     def test_board_gesture_selects_only_valid_stick_indices(self):
         view = GameView.__new__(GameView)

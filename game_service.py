@@ -84,6 +84,7 @@ class GameService:
     def leave(self, player: Player):
         room = self.rooms.pop(player.game_id, None)
         player.game_id, player.color = None, None
+        player.message = "Create or join a game."
         if room is None:
             return
         for other in room.players.values():

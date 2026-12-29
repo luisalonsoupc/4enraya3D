@@ -30,9 +30,11 @@ class GameFlowTest(unittest.TestCase):
             self.service.move(self.black, 1)
         self.service.reset(self.black)
         self.assertEqual(room.game.board, [[] for _ in range(16)])
-        self.assertEqual(room.game.get_current_player(), "red")
+        self.assertEqual(room.game.get_current_player(), "black")
         self.assertEqual(room.game.state, GameState.PLAYING)
         self.assertIsNone(room.last_move)
+        room.game.reset()
+        self.assertEqual(room.game.get_current_player(), "red")
         self.assertIn("red", self.notifications)
         self.assertIn("black", self.notifications)
 

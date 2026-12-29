@@ -1,0 +1,5 @@
+no desaparecen los tokens de la lista de fichas pendientes
+El turno debe cambiar inmediatamente y ponerse oscuro
+Al acabar tiene que haber botón revancha intercambiando el orden de juego
+Tiene que haber un botón de salir de la partida
+NO debe aparecer el tablero hasta que no haya un oponente

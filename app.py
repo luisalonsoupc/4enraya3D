@@ -157,6 +157,20 @@ def torus_mesh(center_x, center_y, center_z, tube_radius=0.10):
 RING_TEMPLATE = dict(zip(("x", "y", "z", "i", "j", "k"), torus_mesh(0, 0, 0)))
 
 
+def dimmed_board_style():
+    """Colors the browser applies to dim the board as soon as a ring is placed."""
+    figure = board_figure([[] for _ in range(16)], is_my_turn=False)
+    traces = [
+        {
+            key: value
+            for key, value in trace.to_plotly_json().items()
+            if key in ("color", "vertexcolor", "opacity")
+        }
+        for trace in figure.data
+    ]
+    return traces, figure.layout.paper_bgcolor
+
+
 def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winning_positions=None):
     figure = go.Figure()
     dimmed = not is_my_turn
@@ -408,18 +422,30 @@ class GameView:
             },
         )
         self._gesture_state = pn.widgets.TextInput(value="", visible=False)
+        # Panel only keeps the latest value of a widget, so messages that must not
+        # be overwritten by gesture updates use their own channels.
+        self._move_request = pn.widgets.TextInput(value="", visible=False)
+        self._drop_result = pn.widgets.TextInput(value="", visible=False)
         self._selectable_sticks = pn.widgets.TextInput(value="", visible=False)
         self._board_info = pn.widgets.TextInput(value="", visible=False)
         self._camera = None
         self._board_pressed = False
         self._board_render_pending = False
-        self._gesture_state.param.watch(self.on_board_gesture_state, "value")
+        for channel in (self._gesture_state, self._move_request, self._drop_result):
+            channel.param.watch(self.on_board_gesture_state, "value")
         self.board.param.watch(self.on_board_relayout, "relayout_data")
         self.create_button = pn.widgets.Button(
             name="Create Game", button_type="primary", height=64, sizing_mode="stretch_width",
             stylesheets=[BUTTON_STYLE],
         )
-        self.reset_button = pn.widgets.Button(name="Play Again", button_type="primary", visible=False)
+        self.reset_button = pn.widgets.Button(
+            name="Revancha", button_type="primary", visible=False, sizing_mode="stretch_width",
+            stylesheets=[BUTTON_STYLE],
+        )
+        self.leave_button = pn.widgets.Button(
+            name="Salir", button_type="light", sizing_mode="stretch_width",
+            stylesheets=[BUTTON_STYLE],
+        )
         self.lobby_games = pn.Column(sizing_mode="stretch_width")
         self._lobby_game_ids = None
         self.animation = None
@@ -429,18 +455,20 @@ class GameView:
         self._preview_move = None
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
         self.reset_button.on_click(lambda event: self.perform(service.reset, self.player))
+        self.leave_button.on_click(lambda event: self.leave_game())
         self.instructions = pn.pane.HTML(
             '<div style="color:#5d554b;font-size:13px;line-height:1.5;padding:12px 2px">'
             '<strong>Rotate</strong> · Drag the board<br>'
             '<strong>Play</strong> · Click a stick, or tap twice on a touchscreen</div>',
             sizing_mode="stretch_width",
         )
-        board_area = pn.Column(
+        self.board_area = pn.Column(
             self.board, self.instructions, max_width=600, sizing_mode="stretch_width",
-            margin=0, styles={"flex": "1 1 400px", "min-width": "0"},
+            margin=0, styles={"flex": "1 1 400px", "min-width": "0"}, visible=False,
         )
-        controls = pn.Column(
+        self.controls = pn.Column(
             self.identity, self.turn, self.status, self.game_id, self.tokens, self.reset_button,
+            self.leave_button,
             sizing_mode="stretch_width", stylesheets=[CONTROLS_STYLE],
             styles={
                 "flex": "0 1 var(--controls-basis)", "padding": "8px",
@@ -464,7 +492,7 @@ class GameView:
             lobby_card, justify_content="center", sizing_mode="stretch_width",
         )
         self.game_screen = pn.FlexBox(
-            board_area, controls, flex_wrap="wrap", sizing_mode="stretch_width", visible=False,
+            self.board_area, self.controls, flex_wrap="wrap", sizing_mode="stretch_width", visible=False,
             styles={"container-type": "inline-size"},
         )
         self.layout = pn.Column(
@@ -472,16 +500,21 @@ class GameView:
             self.lobby_screen,
             self.game_screen,
             self._gesture_state,
+            self._move_request,
+            self._drop_result,
             self._selectable_sticks,
             self._board_info,
             sizing_mode="stretch_width",
         )
         def install_gesture_tracking():
+            dim_traces, dim_background = dimmed_board_style()
             for root_id, (layout_model, _) in self.layout._models.items():
                 board_model = self.board._models[root_id][0]
                 gesture_model = self._gesture_state._models[root_id][0]
                 selectable_model = self._selectable_sticks._models[root_id][0]
                 board_info_model = self._board_info._models[root_id][0]
+                move_model = self._move_request._models[root_id][0]
+                result_model = self._drop_result._models[root_id][0]
                 selectable_model.js_on_change(
                     "value",
                     CustomJS(
@@ -505,6 +538,10 @@ class GameView:
                             "state": gesture_model,
                             "selectable": selectable_model,
                             "boardInfo": board_info_model,
+                            "moveRequest": move_model,
+                            "dropResult": result_model,
+                            "dimTraces": dim_traces,
+                            "dimBackground": dim_background,
                             "ringTemplate": RING_TEMPLATE,
                             "ringColors": RING_COLORS,
                             "stickSpacing": STICK_SPACING,
@@ -627,6 +664,29 @@ class GameView:
                             function isSelectable(index) {
                                 return !movePending && index !== null && selectable.value.split(",").includes(String(index));
                             }
+                            let boardDimmed = false;
+                            const baseTrace = (index) => boardDimmed ? dimTraces[index] : model.data[index];
+                            function shadeBoard(dimmed) {
+                                boardDimmed = dimmed;
+                                hovered = null;
+                                shown = null;
+                                const source = dimTraces.map((_, index) => ({
+                                    ...model.data[index], ...(dimmed ? dimTraces[index] : {}),
+                                }));
+                                // Plotly events are synced back to Bokeh, which rejects undefined values.
+                                const updates = ["color", "vertexcolor", "opacity", "lighting"].map((key) => {
+                                    const indices = source.flatMap((trace, index) =>
+                                        trace[key] === undefined ? [] : [index]);
+                                    return indices.length && Plotly.restyle(
+                                        graph, {[key]: indices.map((index) => source[index][key])}, indices);
+                                });
+                                const background = dimmed ? dimBackground : model.layout.paper_bgcolor;
+                                updates.push(Plotly.relayout(graph, {
+                                    paper_bgcolor: background, "scene.bgcolor": background,
+                                }));
+                                Promise.all(updates)
+                                    .catch((error) => console.error("Could not shade the board", error));
+                            }
                             async function drawHover() {
                                 if (updatingHover) return;
                                 updatingHover = true;
@@ -635,13 +695,13 @@ class GameView:
                                         const next = hovered;
                                         const indices = [shown, next].filter((index) => index !== null);
                                         const colors = indices.map((index) =>
-                                            index === next ? highlightColor : model.data[index].color);
+                                            index === next ? highlightColor : baseTrace(index).color);
                                         const lighting = indices.map((index) =>
                                             index === next ? highlightLighting : model.data[index].lighting);
                                         const vertexcolor = indices.map((index) =>
                                             index === next
                                                 ? model.data[index].vertexcolor.map(() => highlightColor)
-                                                : model.data[index].vertexcolor);
+                                                : baseTrace(index).vertexcolor);
                                         await Plotly.restyle(graph, {color: colors, lighting, vertexcolor}, indices);
                                         shown = next;
                                     }
@@ -659,6 +719,8 @@ class GameView:
                             state._refreshHover = () => {
                                 if (!selectable.value) {
                                     movePending = false;
+                                } else if (!movePending) {
+                                    boardDimmed = false;
                                 }
                                 if (!isSelectable(hovered)) setHover(null);
                             };
@@ -733,6 +795,7 @@ class GameView:
                                 movePending = false;
                                 pendingGesture = null;
                                 pendingTouch = null;
+                                boardDimmed = false;
                                 setHover(null);
                             };
                             state._rejectDrop = (gesture) => {
@@ -740,6 +803,7 @@ class GameView:
                                 if (state._drop?.gesture === gesture) state._stopDrop();
                                 movePending = false;
                                 pendingGesture = null;
+                                shadeBoard(false);
                             };
                             async function runDrop(drop) {
                                 let elapsed = 0;
@@ -783,7 +847,7 @@ class GameView:
                                         if (progress === 1 && !official && drop.finishedPreview) {
                                             if (drop.local && drop.id) {
                                                 state._drop = null;
-                                                state.value = `finished-${drop.id}`;
+                                                dropResult.value = `finished-${drop.id}`;
                                                 return;
                                             }
                                             if (now > deadline) throw new Error("Move was not confirmed");
@@ -799,7 +863,7 @@ class GameView:
                                                 if (official) await removePreview(drop);
                                                 if (!drop.cancelled && state._drop === drop) {
                                                     state._drop = null;
-                                                    state.value = `finished-${drop.id}`;
+                                                    dropResult.value = `finished-${drop.id}`;
                                                 }
                                                 return;
                                             }
@@ -812,7 +876,12 @@ class GameView:
                                     if (!drop.cancelled && state._drop === drop) {
                                         state._stopDrop();
                                         movePending = false;
-                                        state.value = drop.id ? `animationerror-${drop.id}` : "moveerror";
+                                        if (drop.id) {
+                                            dropResult.value = `animationerror-${drop.id}`;
+                                        } else {
+                                            shadeBoard(false);
+                                            state.value = "moveerror";
+                                        }
                                     }
                                 }
                             }
@@ -828,7 +897,7 @@ class GameView:
                                     return;
                                 }
                                 if (local) {
-                                    state.value = `needtrace-${id}`;
+                                    dropResult.value = `needtrace-${id}`;
                                     return;
                                 }
                                 state._lastAnimationId = id;
@@ -849,6 +918,7 @@ class GameView:
                                 state._drop = drop;
                                 movePending = true;
                                 pendingGesture = gesture;
+                                shadeBoard(true);
                                 const x = (index % 4) * stickSpacing;
                                 const y = Math.floor(index / 4) * stickSpacing;
                                 const trace = {
@@ -873,7 +943,12 @@ class GameView:
                                         if (fallbackId) state._lastAnimationId = fallbackId - 1;
                                         state._stopDrop();
                                         movePending = false;
-                                        state.value = fallbackId ? `needtrace-${fallbackId}` : "moveerror";
+                                        if (fallbackId) {
+                                            dropResult.value = `needtrace-${fallbackId}`;
+                                        } else {
+                                            shadeBoard(false);
+                                            state.value = "moveerror";
+                                        }
                                     }
                                 });
                             };
@@ -927,7 +1002,7 @@ class GameView:
                                             console.error("Could not start ring drop", error);
                                             state.value = "moveerror";
                                         }
-                                        state.value = `clicked-${start.index}-${gesture}`;
+                                        moveRequest.value = `clicked-${start.index}-${gesture}`;
                                     } else {
                                         state.value = `released-${gesture}`;
                                     }
@@ -966,7 +1041,7 @@ class GameView:
                                     setHover(null);
                                     try {
                                         state._startPreview(index, touch.gesture);
-                                        state.value = `clicked-${index}-${touch.gesture}`;
+                                        moveRequest.value = `clicked-${index}-${touch.gesture}`;
                                     } catch (error) {
                                         console.error("Could not start ring drop", error);
                                         state.value = "moveerror";
@@ -981,7 +1056,7 @@ class GameView:
                         """,
                     ),
                 )
-            if self.player.game_id is not None:
+            if self.board_area.visible:
                 self._gesture_state.value = "install-0"
 
         pn.state.onload(install_gesture_tracking)
@@ -991,6 +1066,12 @@ class GameView:
 
     def schedule_refresh(self):
         self.document.add_next_tick_callback(self.refresh)
+
+    def leave_game(self):
+        service.leave(self.player)
+        self._board_pressed = False
+        self._board_render_pending = False
+        self.refresh()
 
     def show_error(self, message):
         target = self.lobby_notice if self.lobby_screen.visible else self.status
@@ -1136,9 +1217,16 @@ class GameView:
     def refresh(self):
         self.refresh_lobby()
         room = service.rooms.get(self.player.game_id)
-        entering_game = room is not None and not self.game_screen.visible
+        started = room is not None and room.game.state != GameState.WAITING
+        showing_board = started and not self.board_area.visible
         self.lobby_screen.visible = room is None
         self.game_screen.visible = room is not None
+        self.board_area.visible = started
+        self.tokens.visible = started
+        self.controls.styles = {
+            **self.controls.styles,
+            "flex": "0 1 var(--controls-basis)" if started else "0 1 460px",
+        }
         if room is None:
             if self._displayed_board is not None:
                 self._gesture_state.value = "cancel"
@@ -1268,7 +1356,7 @@ class GameView:
         self.board.object = figure
         if self.animation and dropping:
             self.start_animation()
-        elif entering_game:
+        elif showing_board:
             self._gesture_state.value = "install"
 
 
