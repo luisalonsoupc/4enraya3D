@@ -27,10 +27,13 @@ python app.py
 
 Open http://localhost:5000 in two browser windows. The first player selects
 **Create Game**; the second selects its code under **Join a game**. The board appears
-once the opponent has joined. The colored
-cards show your color and whose turn it is; each small rectangle represents a
-remaining ring, arranged to suit the screen orientation. Scroll to zoom, and
-drag anywhere in the square board view, including its black margin, to rotate.
+once the opponent has joined. The game fills the screen without scrolling: the board
+takes all the available space and a side panel shows your color, whose turn it is
+and the remaining rings. On a phone, play in landscape for the biggest board (in
+portrait the panel moves below it). Each small rectangle in the panel represents a
+remaining ring; on short or portrait screens a counter and percentage bar replace
+them. Scroll to zoom, and drag anywhere in the board view, including its dark
+margin, to rotate.
 With a mouse, hover a stick and click it to drop the ring shown by the cursor.
 On a touchscreen, tap a
 stick to highlight it, then tap the same stick again to drop a ring; tap a
@@ -41,9 +44,9 @@ Select **Salir** at any time to return to the first screen; this ends the game f
 Each player can rotate their own view at any time, including during the other
 player's turn and while a ring is falling. A falling ring pauses while you
 drag and resumes when you release the mouse. The clicked ring starts falling
-immediately and your board dims; if the move is rejected, the preview is removed. When moves arrive
-quickly, each view catches up to the latest board rather than replaying an
-outdated animation queue.
+immediately and your board dims; if the move is rejected, the preview is removed.
+The server sends the 3D board only once; each move sends a small game state and
+the browser draws and animates the rings.
 
 ## Deploy and test
 

@@ -1,7 +1,7 @@
 import json
 import os
+from functools import cache
 from math import cos, pi, sin
-from time import monotonic
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -18,6 +18,15 @@ pn.config.raw_css.append(
     ".js-plotly-plot .plotly, .js-plotly-plot .plotly * "
     "{ cursor: var(--drop-ring-cursor, crosshair) !important; }"
 )
+pn.config.raw_css.append("html, body { margin: 0; overscroll-behavior: none; }")
+PAGE_TEMPLATE = """
+{% extends base %}
+{% block preamble %}
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+{{ super() }}
+{% endblock %}
+{% block contents %}{{ embed(roots.app) }}{% endblock %}
+"""
 service = GameService()
 STICK_SPACING = 1.5
 RING_COLORS = {"red": "#ff4444", "black": "#2787ff"}
@@ -26,35 +35,57 @@ BUTTON_STYLE = "button.bk-btn {font-size: 17px; font-weight: 700; border-radius:
 TOKEN_STYLE = """
 .token-grid {
     display: grid;
-    grid-template-columns: repeat(var(--token-columns, 4), minmax(0, 1fr));
+    grid-template-columns: repeat(8, minmax(0, 1fr));
     gap: 4px;
+}
+.token-gauge {
+    display: none;
+    height: 12px;
+    border-radius: 6px;
+    background: #ded3c0;
+    overflow: hidden;
+}
+/* Short screens cannot fit every ring, so a percentage bar replaces them. */
+@media (max-height: 640px), (orientation: portrait) {
+    .token-grid { display: none; }
+    .token-gauge { display: block; }
+}
+"""
+GAME_STYLE = """
+@media (orientation: portrait) {
+    [id^="flexbox"] { flex-direction: column !important; }
+}
+"""
+BOARD_STYLE = """
+@media (orientation: portrait) {
+    :host { width: 100% !important; }
 }
 """
 CONTROLS_STYLE = """
 :host {
-    --controls-basis: 164px;
-    --token-columns: 4;
-    --card-padding: 12px 8px;
-    --card-font-size: 13px;
-    --card-letter-spacing: .02em;
+    flex: var(--controls-flex, 0 0 clamp(170px, 24vw, 300px)) !important;
+    height: 100% !important;
+    --card-padding: 12px 10px;
+    --card-font-size: 17px;
 }
-@container (max-width: 743px) {
-    :host { --token-columns: 6; }
-}
-@container (max-width: 646px) {
-    :host { --token-columns: 8; }
-}
-@container (max-width: 564px) {
-    :host { --controls-basis: 100%; --token-columns: 16; }
+@media (max-height: 480px) {
+    :host { --card-padding: 7px 8px; --card-font-size: 14px; }
 }
 @media (orientation: portrait) {
     :host {
-        --controls-basis: 100%;
-        --token-columns: 16;
-        --card-padding: 14px 18px;
-        --card-font-size: 16px;
-        --card-letter-spacing: .04em;
+        flex: 0 0 auto !important;
+        height: auto !important; max-height: 55% !important; width: 100% !important;
     }
+}
+"""
+INSTRUCTIONS_STYLE = """
+.rotate-hint { display: none; }
+@media (max-height: 640px) {
+    .how-to { display: none; }
+}
+@media (orientation: portrait) {
+    .how-to { display: none; }
+    .rotate-hint { display: block; }
 }
 """
 WINNING_RING_LIGHTING = {
@@ -66,7 +97,6 @@ WINNING_RING_LIGHTING = {
 }
 WINNING_GLOW_MIN = 0.3
 WINNING_GLOW_MAX = 0.88
-ANIMATION_TIMEOUT_MS = 8000
 STICK_LIGHTING = {
     "ambient": 0.48,
     "diffuse": 0.68,
@@ -97,7 +127,7 @@ def color_card(text, color):
         f'<div aria-label="{text}" style="background:{RING_COLORS[color]};'
         'color:#10111d;border-radius:12px;padding:var(--card-padding, 14px 18px);'
         'font-size:var(--card-font-size, 16px);font-weight:800;'
-        'letter-spacing:var(--card-letter-spacing, .04em)">'
+        'text-align:center;letter-spacing:.02em">'
         f'{text}</div>'
     )
 
@@ -107,15 +137,18 @@ def remaining_tokens(game):
     for color, name in (("red", "RED"), ("black", "BLUE")):
         count = game.get_tokens_remaining(color)
         tokens = "".join(
-            f'<span aria-hidden="true" style="height:20px;border-radius:4px;'
+            f'<span aria-hidden="true" style="height:14px;border-radius:4px;'
             f'background:{RING_COLORS[color]};box-shadow:inset 0 2px 0 #fff4,inset 0 -3px 0 #0003"></span>'
             for _ in range(count)
         )
         groups.append(
-            f'<div aria-label="{name}: {count} tokens remaining" style="margin-bottom:16px">'
-            f'<div style="font-size:12px;letter-spacing:.1em;font-weight:800;'
-            f'color:#625747;margin-bottom:8px">{name}</div>'
-            f'<div class="token-grid">{tokens}</div></div>'
+            f'<div aria-label="{name}: {count} tokens remaining" style="margin-bottom:8px">'
+            f'<div style="display:flex;justify-content:space-between;font-size:13px;'
+            f'letter-spacing:.08em;font-weight:800;color:#625747;margin-bottom:4px">'
+            f'<span>{name}</span><span>{count}/32</span></div>'
+            f'<div class="token-grid">{tokens}</div>'
+            f'<div class="token-gauge"><div style="height:100%;width:{count / 32:.1%};'
+            f'background:{RING_COLORS[color]}"></div></div></div>'
         )
     return "".join(groups)
 
@@ -157,9 +190,10 @@ def torus_mesh(center_x, center_y, center_z, tube_radius=0.10):
 RING_TEMPLATE = dict(zip(("x", "y", "z", "i", "j", "k"), torus_mesh(0, 0, 0)))
 
 
+@cache
 def dimmed_board_style():
     """Colors the browser applies to dim the board as soon as a ring is placed."""
-    figure = board_figure([[] for _ in range(16)], is_my_turn=False)
+    figure = board_figure(is_my_turn=False)
     traces = [
         {
             key: value
@@ -171,7 +205,8 @@ def dimmed_board_style():
     return traces, figure.layout.paper_bgcolor
 
 
-def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winning_positions=None):
+def board_figure(is_my_turn=True, hover_index=None):
+    """The static board. Rings are drawn by the browser so moves stay small."""
     figure = go.Figure()
     dimmed = not is_my_turn
     stick_color = "#705c47" if dimmed else "#a97648"
@@ -307,64 +342,6 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
         name="Soft stick shadows", hoverinfo="skip", showlegend=False,
     ))
 
-    winning_positions = winning_positions or set()
-    for color, marker_color in RING_COLORS.items():
-        x_points, y_points, z_points, customdata = [], [], [], []
-        i_faces, j_faces, k_faces = [], [], []
-
-        for index, stick in enumerate(board):
-            for level, token in enumerate(stick):
-                if token != color or (index % 4, index // 4, level) in winning_positions:
-                    continue
-                mesh = torus_mesh(*stick_position(index), level + 0.45)
-                offset = len(x_points)
-                x_points.extend(mesh[0])
-                y_points.extend(mesh[1])
-                z_points.extend(mesh[2])
-                customdata.extend([index] * len(mesh[0]))
-                i_faces.extend(offset + face for face in mesh[3])
-                j_faces.extend(offset + face for face in mesh[4])
-                k_faces.extend(offset + face for face in mesh[5])
-        if x_points:
-            figure.add_trace(go.Mesh3d(
-                x=x_points, y=y_points, z=z_points,
-                i=i_faces, j=j_faces, k=k_faces,
-                customdata=customdata,
-                color=marker_color,
-                opacity=1,
-                lighting=lighting, lightposition=lightposition, flatshading=False,
-                hoverinfo="none", showlegend=False,
-            ))
-
-    winning_rings = [
-        (index, level, token)
-        for index, stick in enumerate(board)
-        for level, token in enumerate(stick)
-        if (index % 4, index // 4, level) in winning_positions
-    ]
-    for index, level, color in winning_rings:
-        mesh = torus_mesh(*stick_position(index), level + 0.45)
-        figure.add_trace(go.Mesh3d(
-            x=mesh[0], y=mesh[1], z=mesh[2],
-            i=mesh[3], j=mesh[4], k=mesh[5],
-            color=RING_COLORS[color], opacity=1,
-            lighting=WINNING_RING_LIGHTING, lightposition=lightposition,
-            flatshading=False, name="Winning ring", meta=color,
-            hoverinfo="skip", showlegend=False,
-        ))
-
-    if dropping:
-        mesh = torus_mesh(*stick_position(dropping["index"]), dropping["z"])
-        figure.add_trace(go.Mesh3d(
-            x=mesh[0], y=mesh[1], z=mesh[2],
-            i=mesh[3], j=mesh[4], k=mesh[5],
-            customdata=[dropping["index"]] * len(mesh[0]),
-            color=RING_COLORS[dropping["color"]],
-            opacity=1,
-            lighting=lighting, lightposition=lightposition, flatshading=False,
-            name="Dropping ring", meta=dropping.get("id"), hoverinfo="none", showlegend=False,
-        ))
-
     background = "#0b0c14" if dimmed else "#10111d"
     figure.update_layout(
         paper_bgcolor=background,
@@ -381,7 +358,7 @@ def board_figure(board, is_my_turn=True, hover_index=None, dropping=None, winnin
             "dragmode": "orbit",
             "uirevision": "board-camera",
             "camera": {
-                "eye": {"x": 1.55, "y": 1.55, "z": 1.45},
+                "eye": {"x": 1.22, "y": 1.22, "z": 1.14},
                 "up": {"x": 0, "y": 0, "z": 1},
                 "center": {"x": 0, "y": 0, "z": -0.23},
             },
@@ -396,83 +373,75 @@ class GameView:
         self.player = Player(str(uuid4()), self.schedule_refresh)
         self.status = pn.pane.Markdown(
             "**Create or join a game.**",
+            sizing_mode="stretch_width", margin=(4, 8),
             styles={
-                "padding": "12px",
+                "padding": "0 8px",
                 "border-radius": "8px",
                 "background": "#202237",
-                "font-size": "1.1em",
                 "font-weight": "bold",
             },
         )
-        self.identity = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.turn = pn.pane.HTML("", sizing_mode="stretch_width")
-        self.game_id = pn.pane.Markdown("", styles={"order": "1"})
-        self.tokens = pn.pane.HTML("", sizing_mode="stretch_width", stylesheets=[TOKEN_STYLE])
+        self.identity = pn.pane.HTML("", sizing_mode="stretch_width", margin=(6, 8, 2, 8))
+        self.turn = pn.pane.HTML("", sizing_mode="stretch_width", margin=(2, 8))
+        self.game_id = pn.pane.Markdown("", sizing_mode="stretch_width", margin=(2, 8))
+        self.tokens = pn.pane.HTML(
+            "", sizing_mode="stretch_width", margin=(4, 8, 0, 8), stylesheets=[TOKEN_STYLE],
+        )
         self.lobby_notice = pn.pane.Markdown("", visible=False)
         self.board = pn.pane.Plotly(
-            board_figure([[] for _ in range(16)]),
+            board_figure(),
             config={"displayModeBar": False, "scrollZoom": True},
-            # Browser restyles must not be echoed back as new animation frames.
+            # The figure is only sent once; the browser owns it afterwards.
             link_figure=False,
-            max_width=600, aspect_ratio=1, sizing_mode="scale_width", margin=0,
+            sizing_mode="stretch_both", margin=0,
             styles={
-                "aspect-ratio": "1 / 1", "height": "auto",
-                "min-height": "0", "overflow": "hidden",
+                "min-height": "0", "overflow": "hidden", "touch-action": "none",
                 "--drop-ring-cursor": ring_cursor(RING_COLORS["red"]),
             },
         )
         self._gesture_state = pn.widgets.TextInput(value="", visible=False)
-        # Panel only keeps the latest value of a widget, so messages that must not
-        # be overwritten by gesture updates use their own channels.
+        # Panel only keeps the latest value of a widget, so each kind of message
+        # has its own channel.
         self._move_request = pn.widgets.TextInput(value="", visible=False)
-        self._drop_result = pn.widgets.TextInput(value="", visible=False)
-        self._selectable_sticks = pn.widgets.TextInput(value="", visible=False)
-        self._board_info = pn.widgets.TextInput(value="", visible=False)
-        self._camera = None
-        self._board_pressed = False
-        self._board_render_pending = False
-        for channel in (self._gesture_state, self._move_request, self._drop_result):
+        self._board_state = pn.widgets.TextInput(value="", visible=False)
+        for channel in (self._gesture_state, self._move_request):
             channel.param.watch(self.on_board_gesture_state, "value")
-        self.board.param.watch(self.on_board_relayout, "relayout_data")
         self.create_button = pn.widgets.Button(
             name="Create Game", button_type="primary", height=64, sizing_mode="stretch_width",
             stylesheets=[BUTTON_STYLE],
         )
         self.reset_button = pn.widgets.Button(
             name="Revancha", button_type="primary", visible=False, sizing_mode="stretch_width",
-            stylesheets=[BUTTON_STYLE],
+            margin=(3, 8), stylesheets=[BUTTON_STYLE],
         )
         self.leave_button = pn.widgets.Button(
             name="Salir", button_type="light", sizing_mode="stretch_width",
-            stylesheets=[BUTTON_STYLE],
+            margin=(3, 8), stylesheets=[BUTTON_STYLE],
         )
         self.lobby_games = pn.Column(sizing_mode="stretch_width")
         self._lobby_game_ids = None
-        self.animation = None
-        self._animation_pending = False
-        self._animation_id = 0
-        self._displayed_board = None
-        self._preview_move = None
         self.create_button.on_click(lambda event: self.perform(service.create, self.player))
         self.reset_button.on_click(lambda event: self.perform(service.reset, self.player))
         self.leave_button.on_click(lambda event: self.leave_game())
         self.instructions = pn.pane.HTML(
-            '<div style="color:#5d554b;font-size:13px;line-height:1.5;padding:12px 2px">'
+            '<div class="how-to" style="color:#5d554b;font-size:13px;line-height:1.5">'
             '<strong>Rotate</strong> · Drag the board<br>'
-            '<strong>Play</strong> · Click a stick, or tap twice on a touchscreen</div>',
-            sizing_mode="stretch_width",
+            '<strong>Play</strong> · Click a stick, or tap twice on a touchscreen</div>'
+            '<div class="rotate-hint" style="color:#5d554b;font-size:13px;text-align:center">'
+            '↻ Turn your phone sideways for a bigger board</div>',
+            sizing_mode="stretch_width", margin=(4, 8), stylesheets=[INSTRUCTIONS_STYLE],
         )
         self.board_area = pn.Column(
-            self.board, self.instructions, max_width=600, sizing_mode="stretch_width",
-            margin=0, styles={"flex": "1 1 400px", "min-width": "0"}, visible=False,
+            self.board, sizing_mode="stretch_both", margin=0, stylesheets=[BOARD_STYLE],
+            styles={"flex": "1 1 0", "min-width": "0", "min-height": "0"}, visible=False,
         )
         self.controls = pn.Column(
             self.identity, self.turn, self.status, self.game_id, self.tokens, self.reset_button,
-            self.leave_button,
-            sizing_mode="stretch_width", stylesheets=[CONTROLS_STYLE],
+            self.leave_button, self.instructions,
+            margin=0, stylesheets=[CONTROLS_STYLE],
             styles={
-                "flex": "0 1 var(--controls-basis)", "padding": "8px",
-                "min-width": "0", "max-width": "600px",
+                "min-width": "0", "min-height": "0", "overflow-y": "auto",
+                "background": "#f8f3e9",
             },
         )
         lobby_card = pn.Column(
@@ -488,22 +457,25 @@ class GameView:
                 "border": "1px solid #e8ddcb", "flex": "0 1 460px", "min-width": "0",
             },
         )
-        self.lobby_screen = pn.FlexBox(
-            lobby_card, justify_content="center", sizing_mode="stretch_width",
+        self.lobby_screen = pn.Column(
+            "# 4enraya3D",
+            pn.FlexBox(lobby_card, justify_content="center", sizing_mode="stretch_width"),
+            sizing_mode="stretch_width",
         )
         self.game_screen = pn.FlexBox(
-            self.board_area, self.controls, flex_wrap="wrap", sizing_mode="stretch_width", visible=False,
-            styles={"container-type": "inline-size"},
+            self.board_area, self.controls, visible=False, margin=0,
+            align_items="stretch", flex_wrap="nowrap", stylesheets=[GAME_STYLE],
+            styles={
+                "position": "fixed", "top": "0", "left": "0", "z-index": "10",
+                "width": "100vw", "height": "100dvh", "background": "#10111d",
+            },
         )
         self.layout = pn.Column(
-            "# 4enraya3D",
             self.lobby_screen,
             self.game_screen,
             self._gesture_state,
             self._move_request,
-            self._drop_result,
-            self._selectable_sticks,
-            self._board_info,
+            self._board_state,
             sizing_mode="stretch_width",
         )
         def install_gesture_tracking():
@@ -511,22 +483,13 @@ class GameView:
             for root_id, (layout_model, _) in self.layout._models.items():
                 board_model = self.board._models[root_id][0]
                 gesture_model = self._gesture_state._models[root_id][0]
-                selectable_model = self._selectable_sticks._models[root_id][0]
-                board_info_model = self._board_info._models[root_id][0]
+                state_model = self._board_state._models[root_id][0]
                 move_model = self._move_request._models[root_id][0]
-                result_model = self._drop_result._models[root_id][0]
-                selectable_model.js_on_change(
+                state_model.js_on_change(
                     "value",
                     CustomJS(
                         args={"state": gesture_model},
-                        code="if (state._refreshHover) state._refreshHover();",
-                    ),
-                )
-                board_model.js_on_change(
-                    "layout",
-                    CustomJS(
-                        args={"state": gesture_model},
-                        code="if (state._preserveCamera) state._preserveCamera();",
+                        code="if (state._applyState) state._applyState();",
                     ),
                 )
                 gesture_model.js_on_change(
@@ -536,10 +499,8 @@ class GameView:
                             "layout": layout_model,
                             "model": board_model,
                             "state": gesture_model,
-                            "selectable": selectable_model,
-                            "boardInfo": board_info_model,
+                            "boardState": state_model,
                             "moveRequest": move_model,
-                            "dropResult": result_model,
                             "dimTraces": dim_traces,
                             "dimBackground": dim_background,
                             "ringTemplate": RING_TEMPLATE,
@@ -547,6 +508,7 @@ class GameView:
                             "stickSpacing": STICK_SPACING,
                             "highlightColor": STICK_HIGHLIGHT_COLOR,
                             "highlightLighting": STICK_HIGHLIGHT_LIGHTING,
+                            "winningLighting": WINNING_RING_LIGHTING,
                             "glowMin": WINNING_GLOW_MIN,
                             "glowMax": WINNING_GLOW_MAX,
                         },
@@ -562,21 +524,8 @@ class GameView:
                             }
                             if (state._gestureListenersInstalled) {
                                 const parts = state.value.split("-");
-                                if (parts[0] === "animate") {
-                                    state._animateDrop(Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4], parts[5] === "local");
-                                } else if (parts[0] === "stop") {
-                                    state._stopDrop(Number(parts[1]));
-                                } else if (parts[0] === "rejected") {
-                                    state._rejectDrop(Number(parts[1]));
-                                } else if (parts[0] === "cancel") {
-                                    state._cancelInteraction();
-                                }
+                                if (parts[0] === "rejected") state._rejectDrop(Number(parts[1]));
                                 return;
-                            }
-                            if (state.value.startsWith("animate-")) {
-                                state._pendingAnimation = state.value;
-                            } else if (state.value.startsWith("stop-") || state.value === "cancel") {
-                                state._pendingAnimation = null;
                             }
                             const view = findView(Bokeh.index[layout.id]);
                             const graph = view?.shadow_el.querySelector(".js-plotly-plot");
@@ -610,6 +559,17 @@ class GameView:
                             let pointerMode = "mouse";
                             let glowRunning = false;
                             let lastGlowFrame = 0;
+                            let info = null;
+                            const emptyBoard = () => Array.from({length: 16}, () => []);
+                            const copyBoard = (board) => board.map((stick) => [...stick]);
+                            const ringCount = (board) => board.reduce((total, stick) => total + stick.length, 0);
+                            let settled = emptyBoard();
+                            let falling = null;
+                            let gameId = null;
+                            let rendered = null;
+                            let rendering = false;
+                            let animating = false;
+                            let previousFrame = 0;
                             async function pulseWinningRings(now) {
                                 const indices = (graph.data || []).flatMap((trace, index) =>
                                     trace.name === "Winning ring" ? [index] : []);
@@ -662,11 +622,12 @@ class GameView:
                                 return Number.isInteger(index) && index >= 0 && index < 16 ? index : null;
                             }
                             function isSelectable(index) {
-                                return !movePending && index !== null && selectable.value.split(",").includes(String(index));
+                                return !movePending && index !== null && Boolean(info?.selectable.includes(index));
                             }
                             let boardDimmed = false;
                             const baseTrace = (index) => boardDimmed ? dimTraces[index] : model.data[index];
                             function shadeBoard(dimmed) {
+                                if (dimmed === boardDimmed) return;
                                 boardDimmed = dimmed;
                                 hovered = null;
                                 shown = null;
@@ -716,14 +677,6 @@ class GameView:
                                 hovered = isSelectable(index) ? index : null;
                                 drawHover();
                             }
-                            state._refreshHover = () => {
-                                if (!selectable.value) {
-                                    movePending = false;
-                                } else if (!movePending) {
-                                    boardDimmed = false;
-                                }
-                                if (!isSelectable(hovered)) setHover(null);
-                            };
                             graph.addEventListener("pointermove", (event) => {
                                 if (event.pointerType === "mouse") {
                                     pointerMode = "mouse";
@@ -748,6 +701,8 @@ class GameView:
                                 }, 60);
                             });
                             graph.on("plotly_afterplot", () => {
+                                // Restores the rings if the whole figure is ever drawn again.
+                                render();
                                 startWinningGlow();
                                 requestAnimationFrame(() => {
                                     if (!updatingHover && hovered !== null &&
@@ -758,12 +713,11 @@ class GameView:
                                 });
                             });
                             startWinningGlow();
-                            state._preserveCamera = (report = false) => {
+                            state._preserveCamera = () => {
                                 const camera = graph._fullLayout?.scene?._scene?.getCamera();
                                 if (camera && model.layout.scene) {
                                     graph.layout.scene.camera = structuredClone(camera);
                                     model.layout.scene.camera = structuredClone(camera);
-                                    if (report) model.relayout_data = {"scene.camera": structuredClone(camera)};
                                 }
                             };
                             function rememberCamera(data) {
@@ -777,180 +731,189 @@ class GameView:
                             }
                             graph.on("plotly_relayouting", rememberCamera);
                             graph.on("plotly_relayout", rememberCamera);
-                            async function removePreview(drop) {
-                                if (!drop?.preview) return;
-                                const index = graph.data?.findIndex((trace) =>
-                                    trace.name === "Preview ring" && trace.meta === drop.gesture);
-                                if (index >= 0) await Plotly.deleteTraces(graph, [index]);
+                            let cameraFit = 1;
+                            // Moves the camera back on narrow screens so the board is not cut off.
+                            function fitCamera() {
+                                const fit = Math.max(1, 0.9 * graph.clientHeight / graph.clientWidth);
+                                const camera = graph._fullLayout?.scene?._scene?.getCamera();
+                                if (!Number.isFinite(fit) || !camera || Math.abs(fit - cameraFit) < 0.01) return;
+                                const eye = Object.fromEntries(Object.entries(camera.eye)
+                                    .map(([axis, value]) => [axis, value * fit / cameraFit]));
+                                cameraFit = fit;
+                                Plotly.relayout(graph, {"scene.camera": {...camera, eye}})
+                                    .catch((error) => console.error("Could not fit the board", error));
                             }
-                            state._stopDrop = (id) => {
-                                const drop = state._drop;
-                                if (!drop || (id !== undefined && drop.id !== id)) return;
-                                drop.cancelled = true;
-                                state._drop = null;
-                                removePreview(drop).catch((error) => console.error("Could not remove preview", error));
-                            };
-                            state._cancelInteraction = () => {
-                                state._stopDrop();
-                                movePending = false;
-                                pendingGesture = null;
-                                pendingTouch = null;
-                                boardDimmed = false;
-                                setHover(null);
+                            window.addEventListener("resize", () => setTimeout(fitCamera, 300));
+                            fitCamera();
+                            const ringNames = ["Rings", "Winning ring", "Falling ring"];
+                            const ringHeight = (level) => level + 0.45;
+                            function ringMesh(rings, style) {
+                                const size = ringTemplate.x.length;
+                                const mesh = {
+                                    type: "mesh3d", x: [], y: [], z: [], i: [], j: [], k: [], customdata: [],
+                                    hoverinfo: "none", showlegend: false, flatshading: false,
+                                    lighting: model.data[0].lighting, lightposition: model.data[0].lightposition,
+                                    ...style,
+                                };
+                                rings.forEach(([index, height], number) => {
+                                    const x = (index % 4) * stickSpacing;
+                                    const y = Math.floor(index / 4) * stickSpacing;
+                                    for (const value of ringTemplate.x) mesh.x.push(value + x);
+                                    for (const value of ringTemplate.y) mesh.y.push(value + y);
+                                    for (const value of ringTemplate.z) mesh.z.push(value + height);
+                                    for (const key of ["i", "j", "k"]) {
+                                        for (const face of ringTemplate[key]) mesh[key].push(face + number * size);
+                                    }
+                                    for (let point = 0; point < size; point++) mesh.customdata.push(index);
+                                });
+                                return mesh;
+                            }
+                            function ringTraces(winning) {
+                                const isWinning = (index, level) =>
+                                    winning.some(([stick, height]) => stick === index && height === level);
+                                const placed = settled.flatMap((stick, index) =>
+                                    stick.map((color, level) => ({color, index, level})));
+                                const traces = [];
+                                for (const [color, markerColor] of Object.entries(ringColors)) {
+                                    const rings = placed.filter((ring) =>
+                                        ring.color === color && !isWinning(ring.index, ring.level));
+                                    if (rings.length) {
+                                        traces.push(ringMesh(
+                                            rings.map((ring) => [ring.index, ringHeight(ring.level)]),
+                                            {name: "Rings", color: markerColor},
+                                        ));
+                                    }
+                                }
+                                for (const ring of placed.filter((ring) => isWinning(ring.index, ring.level))) {
+                                    traces.push(ringMesh([[ring.index, ringHeight(ring.level)]], {
+                                        name: "Winning ring", meta: ring.color, color: ringColors[ring.color],
+                                        lighting: winningLighting, hoverinfo: "skip",
+                                    }));
+                                }
+                                if (falling) {
+                                    traces.push(ringMesh([[falling.index, falling.z]], {
+                                        name: "Falling ring", color: ringColors[falling.color],
+                                    }));
+                                }
+                                return traces;
+                            }
+                            function reportError(message, error) {
+                                console.error(message, error);
+                                state.value = "moveerror";
+                            }
+                            function render() {
+                                if (rendering || start || touchActive) return;
+                                const winning = falling ? [] : info?.winning || [];
+                                const signature = JSON.stringify([
+                                    settled, falling && [falling.index, falling.level, falling.color], winning,
+                                ]);
+                                const old = graph.data.flatMap((trace, index) =>
+                                    ringNames.includes(trace.name) ? [index] : []);
+                                if (rendered?.signature === signature && rendered.count === old.length) return;
+                                rendering = true;
+                                try {
+                                    state._preserveCamera();
+                                    const traces = ringTraces(winning);
+                                    rendered = {signature, count: traces.length};
+                                    const updates = [];
+                                    // Adding before deleting never paints a frame without the rings.
+                                    if (traces.length) updates.push(Plotly.addTraces(graph, traces));
+                                    if (old.length) updates.push(Plotly.deleteTraces(graph, old));
+                                    Promise.all(updates).catch((error) => reportError("Could not draw rings", error));
+                                } catch (error) {
+                                    reportError("Could not draw rings", error);
+                                } finally {
+                                    rendering = false;
+                                }
+                            }
+                            function newDrop(index, color, level, confirmed) {
+                                return {index, color, level, confirmed, elapsed: 0, z: 4.8};
+                            }
+                            function settle() {
+                                settled[falling.index].push(falling.color);
+                                falling = null;
+                            }
+                            function animate(now) {
+                                const interacting = start || touchActive;
+                                if (!interacting) {
+                                    if (falling) {
+                                        falling.elapsed += Math.min(Math.max(now - previousFrame, 0), 200);
+                                        const progress = Math.min(falling.elapsed / 700, 1);
+                                        const eased = progress * progress * (3 - 2 * progress);
+                                        falling.z = 4.8 + (ringHeight(falling.level) - 4.8) * eased;
+                                        // An unconfirmed ring stays on top of the stick until the server answers.
+                                        if (progress === 1 && falling.confirmed) settle();
+                                    }
+                                    render();
+                                    const index = graph.data.findIndex((trace) => trace.name === "Falling ring");
+                                    if (falling && index >= 0) {
+                                        Plotly.restyle(graph, {z: [ringTemplate.z.map((offset) => falling.z + offset)]}, [index])
+                                            .catch((error) => reportError("Could not animate ring drop", error));
+                                    }
+                                }
+                                previousFrame = now;
+                                animating = Boolean(interacting || falling && (falling.elapsed < 700 || falling.confirmed));
+                                if (animating) requestAnimationFrame(animate);
+                            }
+                            function update() {
+                                render();
+                                if (!animating && (falling || start || touchActive)) {
+                                    animating = true;
+                                    previousFrame = performance.now();
+                                    requestAnimationFrame(animate);
+                                }
+                            }
+                            state._applyState = () => {
+                                info = boardState.value ? JSON.parse(boardState.value) : null;
+                                const board = info ? info.board : emptyBoard();
+                                const shown = copyBoard(settled);
+                                if (falling) shown[falling.index].push(falling.color);
+                                const continues = info?.game === gameId && shown.every((stick, index) =>
+                                    stick.every((color, level) => board[index][level] === color));
+                                if (continues) {
+                                    if (falling) falling.confirmed = true;
+                                    if (ringCount(board) > ringCount(shown)) {
+                                        const [index, color, level] = info.last || [];
+                                        settled = copyBoard(board);
+                                        falling = null;
+                                        if (info.last && level >= shown[index].length &&
+                                            level === settled[index].length - 1 && settled[index][level] === color) {
+                                            settled[index].pop();
+                                            falling = newDrop(index, color, level, true);
+                                        }
+                                    }
+                                } else if (!(falling && !falling.confirmed && info?.active &&
+                                    JSON.stringify(board) === JSON.stringify(settled))) {
+                                    settled = copyBoard(board);
+                                    falling = null;
+                                }
+                                gameId = info ? info.game : null;
+                                movePending = Boolean(falling && !falling.confirmed);
+                                if (!movePending) pendingGesture = null;
+                                if (!info) pendingTouch = null;
+                                state._preserveCamera();
+                                shadeBoard(movePending || Boolean(info && !info.active));
+                                if (!isSelectable(hovered)) setHover(null);
+                                update();
                             };
                             state._rejectDrop = (gesture) => {
                                 if (pendingGesture !== gesture) return;
-                                if (state._drop?.gesture === gesture) state._stopDrop();
+                                falling = null;
                                 movePending = false;
                                 pendingGesture = null;
-                                shadeBoard(false);
-                            };
-                            async function runDrop(drop) {
-                                let elapsed = 0;
-                                let previous = performance.now();
-                                let lastProgress = 0;
-                                const deadline = previous + 10000;
-                                try {
-                                    while (!drop.cancelled && state._drop === drop) {
-                                        const now = performance.now();
-                                        let traceIndex = graph.data?.findIndex((trace) =>
-                                            trace.name === "Dropping ring" && trace.meta === drop.id);
-                                        const official = traceIndex >= 0;
-                                        if (official && drop.preview && !drop.previewRemoved) {
-                                            const z = drop.currentZ ?? 4.8;
-                                            await Plotly.restyle(graph, {
-                                                z: [ringTemplate.z.map((offset) => z + offset)],
-                                            }, [traceIndex]);
-                                            await removePreview(drop);
-                                            drop.previewRemoved = true;
-                                            continue;
-                                        }
-                                        if (!official && drop.preview) {
-                                            traceIndex = graph.data?.findIndex((trace) =>
-                                                trace.name === "Preview ring" && trace.meta === drop.gesture);
-                                        }
-                                        if (!(traceIndex >= 0) || start || touchActive) {
-                                            previous = now;
-                                            if (now > deadline && !start && !touchActive) {
-                                                throw new Error("Ring animation did not become available");
-                                            }
-                                            await new Promise(requestAnimationFrame);
-                                            continue;
-                                        }
-                                        elapsed += Math.min(now - previous, 60);
-                                        previous = now;
-                                        if (drop.id && now - lastProgress >= 1000) {
-                                            lastProgress = now;
-                                            state.value = `progress-${drop.id}-${Math.floor(now)}`;
-                                        }
-                                        const progress = Math.min(elapsed / 700, 1);
-                                        if (progress === 1 && !official && drop.finishedPreview) {
-                                            if (drop.local && drop.id) {
-                                                state._drop = null;
-                                                dropResult.value = `finished-${drop.id}`;
-                                                return;
-                                            }
-                                            if (now > deadline) throw new Error("Move was not confirmed");
-                                            await new Promise(requestAnimationFrame);
-                                            continue;
-                                        }
-                                        const eased = progress * progress * (3 - 2 * progress);
-                                        const z = 4.8 + (drop.level + 0.45 - 4.8) * eased;
-                                        await Plotly.restyle(graph, {z: [ringTemplate.z.map((offset) => z + offset)]}, [traceIndex]);
-                                        drop.currentZ = z;
-                                        if (progress === 1) {
-                                            if (official || (drop.local && drop.id)) {
-                                                if (official) await removePreview(drop);
-                                                if (!drop.cancelled && state._drop === drop) {
-                                                    state._drop = null;
-                                                    dropResult.value = `finished-${drop.id}`;
-                                                }
-                                                return;
-                                            }
-                                            drop.finishedPreview = true;
-                                        }
-                                        await new Promise(requestAnimationFrame);
-                                    }
-                                } catch (error) {
-                                    console.error("Could not animate ring drop", error);
-                                    if (!drop.cancelled && state._drop === drop) {
-                                        state._stopDrop();
-                                        movePending = false;
-                                        if (drop.id) {
-                                            dropResult.value = `animationerror-${drop.id}`;
-                                        } else {
-                                            shadeBoard(false);
-                                            state.value = "moveerror";
-                                        }
-                                    }
-                                }
-                            }
-                            state._animateDrop = (id, level, index, color, local) => {
-                                if (id <= (state._lastAnimationId || 0)) return;
-                                const drop = state._drop;
-                                if (drop?.preview && drop.index === index &&
-                                    drop.color === color && drop.level === level) {
-                                    state._lastAnimationId = id;
-                                    drop.id = id;
-                                    drop.local = local;
-                                    pendingGesture = null;
-                                    return;
-                                }
-                                if (local) {
-                                    dropResult.value = `needtrace-${id}`;
-                                    return;
-                                }
-                                state._lastAnimationId = id;
-                                state._stopDrop();
-                                const next = {id, level, index, color, cancelled: false};
-                                state._drop = next;
-                                runDrop(next);
+                                shadeBoard(Boolean(info && !info.active));
+                                update();
                             };
                             state._startPreview = (index, gesture) => {
-                                const info = JSON.parse(boardInfo.value);
-                                const level = info.levels[index];
-                                const color = info.color;
-                                if (!Number.isInteger(level) || !ringColors[color]) {
+                                if (!info || !ringColors[info.color]) {
                                     throw new Error("Missing current board information");
                                 }
-                                state._stopDrop();
-                                const drop = {preview: true, gesture, index, level, color, cancelled: false};
-                                state._drop = drop;
+                                if (falling) settle();
+                                falling = newDrop(index, info.color, settled[index].length, false);
                                 movePending = true;
                                 pendingGesture = gesture;
                                 shadeBoard(true);
-                                const x = (index % 4) * stickSpacing;
-                                const y = Math.floor(index / 4) * stickSpacing;
-                                const trace = {
-                                    type: "mesh3d", name: "Preview ring", meta: gesture,
-                                    x: ringTemplate.x.map((value) => value + x),
-                                    y: ringTemplate.y.map((value) => value + y),
-                                    z: ringTemplate.z.map((value) => value + 4.8),
-                                    i: ringTemplate.i, j: ringTemplate.j, k: ringTemplate.k,
-                                    customdata: ringTemplate.x.map(() => index),
-                                    color: ringColors[color], hoverinfo: "none", showlegend: false,
-                                    lighting: model.data[0].lighting, lightposition: model.data[0].lightposition,
-                                };
-                                Plotly.addTraces(graph, [trace]).then(() => {
-                                    if (drop.cancelled || state._drop !== drop) {
-                                        return removePreview(drop);
-                                    }
-                                    return runDrop(drop);
-                                }).catch((error) => {
-                                    console.error("Could not start ring drop", error);
-                                    if (!drop.cancelled && state._drop === drop) {
-                                        const fallbackId = drop.local && drop.id;
-                                        if (fallbackId) state._lastAnimationId = fallbackId - 1;
-                                        state._stopDrop();
-                                        movePending = false;
-                                        if (fallbackId) {
-                                            dropResult.value = `needtrace-${fallbackId}`;
-                                        } else {
-                                            shadeBoard(false);
-                                            state.value = "moveerror";
-                                        }
-                                    }
-                                });
+                                update();
                             };
                             graph.addEventListener("pointerdown", (event) => {
                                 if (event.button !== 0) return;
@@ -975,7 +938,6 @@ class GameView:
                                     time: event.timeStamp,
                                 };
                                 ++gesture;
-                                state.value = `pressed-${gesture}`;
                             }, true);
                             window.addEventListener("pointermove", (event) => {
                                 if (!start || start.dragged || event.pointerId !== start.pointerId) return;
@@ -989,8 +951,7 @@ class GameView:
                                         if (!start.dragged && event.timeStamp - start.time <= 600) {
                                             pendingTouch = {gesture};
                                         }
-                                        state._preserveCamera(true);
-                                        state.value = `released-${gesture}`;
+                                        state._preserveCamera();
                                         start = null;
                                         return;
                                     }
@@ -1003,28 +964,18 @@ class GameView:
                                             state.value = "moveerror";
                                         }
                                         moveRequest.value = `clicked-${start.index}-${gesture}`;
-                                    } else {
-                                        state.value = `released-${gesture}`;
                                     }
                                     start = null;
                                 }
                             }, true);
                             window.addEventListener("pointercancel", (event) => {
-                                if (start && event.pointerId === start.pointerId) {
-                                    if (start.touch) cancelledTouchGesture = gesture;
-                                    else state.value = `released-${gesture}`;
-                                    start = null;
-                                }
+                                if (start && event.pointerId === start.pointerId) start = null;
                                 pendingTouch = null;
                             }, true);
                             function endTouch(event) {
                                 if (!touchActive || event.touches?.length) return;
-                                state._preserveCamera(true);
+                                state._preserveCamera();
                                 touchActive = false;
-                                if (cancelledTouchGesture !== null) {
-                                    state.value = `released-${cancelledTouchGesture}`;
-                                    cancelledTouchGesture = null;
-                                }
                             }
                             window.addEventListener("touchend", endTouch, true);
                             window.addEventListener("touchcancel", endTouch, true);
@@ -1048,11 +999,7 @@ class GameView:
                                     }
                                 }
                             });
-                            if (state._pendingAnimation) {
-                                const parts = state._pendingAnimation.split("-");
-                                state._pendingAnimation = null;
-                                state._animateDrop(Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4], parts[5] === "local");
-                            }
+                            state._applyState();
                         """,
                     ),
                 )
@@ -1069,14 +1016,10 @@ class GameView:
 
     def leave_game(self):
         service.leave(self.player)
-        self._board_pressed = False
-        self._board_render_pending = False
         self.refresh()
 
     def show_error(self, message):
         target = self.lobby_notice if self.lobby_screen.visible else self.status
-        if target is self.status:
-            target.styles = {**target.styles, "order": "1"}
         target.object = message
         target.visible = True
 
@@ -1091,102 +1034,21 @@ class GameView:
         if parts[0] == "interactionerror":
             self.show_error("Could not initialize board interaction. Reload the page.")
         elif parts[0] == "moveerror":
-            self.show_error("Could not start or confirm the ring drop.")
+            self.show_error("Could not draw the ring drop. Reload the page.")
         elif parts[0] == "glowerror":
             self.show_error("Could not animate the winning rings.")
-        elif (
-            len(parts) == 3 and parts[0] == "progress" and parts[1].isdigit()
-            and self.animation and int(parts[1]) == self.animation["id"]
-        ):
-            self.animation["progress_at"] = monotonic()
-        elif (
-            len(parts) == 2 and parts[0] == "needtrace" and parts[1].isdigit()
-            and self.animation and int(parts[1]) == self.animation["id"]
-            and self.animation["local"]
-        ):
-            self.animation["local"] = False
-            self._animation_pending = True
-            self.refresh()
-        elif len(parts) == 2 and parts[0] == "pressed":
-            self._board_pressed = True
-        elif len(parts) == 2 and parts[0] == "released":
-            self._board_pressed = False
-            if self._board_render_pending:
-                self.refresh()
         elif len(parts) == 3 and parts[0] == "clicked" and parts[1].isdigit():
-            self._board_pressed = False
             index = int(parts[1])
-            if 0 <= index < 16:
-                if self.play_move(index) is False:
-                    self._gesture_state.value = f"rejected-{parts[2]}"
-            if self._board_render_pending:
-                self.refresh()
-        elif (
-            len(parts) == 2 and parts[0] in ("finished", "animationerror")
-            and parts[1].isdigit() and self.animation
-            and int(parts[1]) == self.animation["id"]
-        ):
-            self.finish_animation(int(parts[1]))
-            if parts[0] == "animationerror":
-                self.show_error("Could not animate the ring drop.")
-
-    def on_board_relayout(self, event):
-        camera = (event.new or {}).get("scene.camera")
-        if camera:
-            self._camera = camera
-
-    def finish_animation(self, animation_id):
-        if not self.animation or self.animation["id"] != animation_id:
-            return
-        if self._board_pressed and self.document is not None:
-            self.document.add_timeout_callback(lambda: self.finish_animation(animation_id), 250)
-            return
-        self.animation = None
-        self._animation_pending = False
-        self._gesture_state.value = f"stop-{animation_id}"
-        self.refresh()
-
-    def check_animation_timeout(self, animation_id):
-        if not self.animation or self.animation["id"] != animation_id:
-            return
-        elapsed = monotonic() - self.animation["progress_at"]
-        if self._board_pressed or elapsed < ANIMATION_TIMEOUT_MS / 1000:
-            if self.document is not None:
-                delay = max(250, int(ANIMATION_TIMEOUT_MS - elapsed * 1000))
-                self.document.add_timeout_callback(lambda: self.check_animation_timeout(animation_id), delay)
-            return
-        self.finish_animation(animation_id)
-
-    def start_animation(self):
-        animation = self.animation
-        self._animation_pending = False
-        animation_id = animation["id"]
-        mode = "local" if animation["local"] else "remote"
-        self._gesture_state.value = (
-            f"animate-{animation_id}-{animation['level']}-"
-            f"{animation['index']}-{animation['color']}-{mode}"
-        )
-        if self.document is not None and not animation.get("timeout_scheduled"):
-            animation["timeout_scheduled"] = True
-            self.document.add_timeout_callback(
-                lambda: self.check_animation_timeout(animation_id), ANIMATION_TIMEOUT_MS
-            )
+            if 0 <= index < 16 and self.play_move(index) is False:
+                self._gesture_state.value = f"rejected-{parts[2]}"
 
     def play_move(self, index):
-        room = service.rooms.get(self.player.game_id)
-        if room is None or self.player.color is None:
-            self.perform(service.move, self.player, index)
-            return False
         try:
-            if 0 <= index < len(room.game.board):
-                self._preview_move = (index, self.player.color, len(room.game.board[index]))
             service.move(self.player, index)
-            self.refresh()
         except ValueError as error:
             self.show_error(str(error))
             return False
-        finally:
-            self._preview_move = None
+        self.refresh()
         return True
 
     def refresh_lobby(self):
@@ -1223,18 +1085,14 @@ class GameView:
         self.game_screen.visible = room is not None
         self.board_area.visible = started
         self.tokens.visible = started
+        self.instructions.visible = started
+        # Without a board the side panel takes the whole screen.
         self.controls.styles = {
             **self.controls.styles,
-            "flex": "0 1 var(--controls-basis)" if started else "0 1 460px",
+            "--controls-flex": "0 0 clamp(170px, 24vw, 300px)" if started else "1 1 auto",
         }
         if room is None:
-            if self._displayed_board is not None:
-                self._gesture_state.value = "cancel"
-            self.animation = None
-            self._animation_pending = False
-            self._displayed_board = None
-            self._selectable_sticks.value = ""
-            self._board_info.value = ""
+            self._board_state.value = ""
             self.board.styles = {
                 **self.board.styles,
                 "--drop-ring-cursor": ring_cursor(RING_COLORS["red"]),
@@ -1247,47 +1105,26 @@ class GameView:
             self.turn.object = ""
             self.game_id.object = ""
             self.tokens.object = ""
-            self.board.object = board_figure([[] for _ in range(16)])
             self.reset_button.visible = False
             return
 
         game = room.game
-        current_board = [stick[:] for stick in game.board]
-        if self._displayed_board is not None and self._displayed_board != current_board:
-            previous_animation = self.animation is not None
-            if self.animation:
-                self._gesture_state.value = f"stop-{self.animation['id']}"
-            self.animation = None
-            self._animation_pending = False
-            if room.last_move and all(
-                stick[:len(previous)] == previous
-                for stick, previous in zip(current_board, self._displayed_board)
-            ):
-                index, color, level = room.last_move
-                if len(current_board[index]) == level + 1 and current_board[index][-1] == color:
-                    before_drop = [stick[:] for stick in current_board]
-                    before_drop[index].pop()
-                    self._animation_id += 1
-                    self.animation = {
-                        "id": self._animation_id, "board": before_drop,
-                        "index": index, "color": color, "level": level,
-                        "local": (
-                            room.last_move == self._preview_move and not previous_animation
-                            and not self._board_render_pending and before_drop == self._displayed_board
-                        ),
-                        "progress_at": monotonic(),
-                    }
-                    self._animation_pending = True
-        self._displayed_board = current_board
         is_my_turn = game.state == GameState.PLAYING and game.get_current_player() == self.player.color
-        self._board_info.value = json.dumps({
-            "levels": [len(stick) for stick in current_board],
-            "color": self.player.color,
-        })
-        self._selectable_sticks.value = ",".join(
-            str(index) for index in range(16)
-            if is_my_turn and game.is_valid_move(index, self.player.color)
+        winning = (
+            game.winning_positions(room.winner) if room.winner in RING_COLORS else set()
         )
+        self._board_state.value = json.dumps({
+            "game": game.game_id,
+            "board": game.board,
+            "last": room.last_move,
+            "color": self.player.color,
+            "active": is_my_turn,
+            "selectable": [
+                index for index in range(16)
+                if is_my_turn and game.is_valid_move(index, self.player.color)
+            ],
+            "winning": sorted((y * 4 + x, z) for x, y, z in winning),
+        }, separators=(",", ":"))
         self.lobby_notice.visible = False
         self.game_id.object = f"**Game ID:** `{game.game_id}`"
         self.game_id.visible = game.state == GameState.WAITING
@@ -1316,52 +1153,20 @@ class GameView:
             **self.status.styles,
             "background": status_color,
             "color": "#ffffff",
-            "order": "1" if game.state == GameState.WAITING else "0",
         }
         self.reset_button.visible = game.state == GameState.FINISHED
-        if self._board_pressed:
-            self._board_render_pending = True
-            return
-        self._board_render_pending = False
-        cursor_color = RING_COLORS[game.get_current_player()]
         self.board.styles = {
             **self.board.styles,
-            "--drop-ring-cursor": ring_cursor(cursor_color),
+            "--drop-ring-cursor": ring_cursor(RING_COLORS[current_color]),
         }
-        if self.animation and not self._animation_pending:
-            return
-        if self.animation and self.animation["local"]:
-            self.start_animation()
-            return
-        board_state = game.board
-        dropping = None
-        if self.animation:
-            board_state = self.animation["board"]
-            dropping = {
-                "id": self.animation["id"],
-                "index": self.animation["index"],
-                "color": self.animation["color"],
-                "z": 4.8,
-            }
-        camera = self._camera or self.board.object.layout.scene.camera.to_plotly_json()
-        figure = board_figure(
-            board_state, is_my_turn=is_my_turn,
-            dropping=dropping,
-            winning_positions=(
-                game.winning_positions(room.winner)
-                if room.winner in RING_COLORS and not self.animation else None
-            ),
-        )
-        figure.update_layout(scene_camera=camera)
-        self.board.object = figure
-        if self.animation and dropping:
-            self.start_animation()
-        elif showing_board:
+        if showing_board:
             self._gesture_state.value = "install"
 
 
 def create_app():
-    return GameView().layout
+    page = pn.Template(PAGE_TEMPLATE)
+    page.add_panel("app", GameView().layout)
+    return page
 
 
 if __name__ == "__main__":
