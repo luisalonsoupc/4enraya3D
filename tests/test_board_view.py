@@ -7,15 +7,20 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import plotly.graph_objects as go
+from bokeh.document import Document
 
 from app import (
-    GameView, RING_COLORS, RING_TEMPLATE, board_figure, ring_cursor,
+    GameView, RING_COLORS, RING_TEMPLATE, board_figure, create_app, ring_cursor,
 )
 from game_logic import Game, GameState
 from game_service import GameService, Room
 
 
 class BoardViewTest(unittest.TestCase):
+    def test_application_renders_server_document(self):
+        document = create_app().server_doc(Document())
+        self.assertTrue(document.roots)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for browser callback tests")
     def test_touch_and_mouse_interactions(self):
         with patch("app.pn.state.onload") as onload, patch("app.pn.state.add_periodic_callback"):

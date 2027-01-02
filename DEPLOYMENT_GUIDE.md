@@ -25,3 +25,6 @@ After deploying, open the URL in two browser windows. Create a game in one,
 join with its ID in the other, and play a move. A restart or deployment ends
 active games. If the interface does not connect, check the Render logs and
 ensure the browser and any proxy allow WebSocket connections.
+
+If upgrading from a deployment with a 500 error, redeploy with the build
+command above so Render installs the dependency constraints in `requirements.txt`.
